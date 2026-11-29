@@ -1,169 +1,239 @@
-name: Build Crotts Keygen APK
+name: Build Crotts Keygen APK (Fast Native)
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'crotts_keygen.py'
       - '.github/workflows/build-keygen-apk.yml'
 
 jobs:
   build-apk:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install Buildozer system dependencies
+      - name: Generate AndroidManifest.xml and MainActivity.java
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev automake gettext autopoint
+          mkdir -p src/org/fixkeygen/keygen build/classes build/apk build/gen
 
-      - name: Install Buildozer and Cython
-        run: |
-          python3 -m pip install --upgrade pip
-          pip install "cython<3.0" buildozer
-
-      - name: Create Kivy UI entrypoint (main.py)
-        run: |
-          cat << 'EOF' > main.py
-          from kivy.app import App
-          from kivy.core.clipboard import Clipboard
-          from kivy.metrics import dp
-          from kivy.uix.boxlayout import BoxLayout
-          from kivy.uix.button import Button
-          from kivy.uix.label import Label
-          from kivy.uix.textinput import TextInput
-
-          from crotts_keygen import generate_key
-
-
-          class KeygenApp(App):
-              def build(self):
-                  self.title = "Crotts Keygen"
-                  root = BoxLayout(
-                      orientation="vertical",
-                      padding=dp(18),
-                      spacing=dp(12),
-                  )
-
-                  root.add_widget(Label(text="Device (MODEL - SERIAL):", size_hint_y=None, height=dp(28)))
-                  self.device_input = TextInput(
-                      hint_text="Infinix X6870 - f337bcbba630c82e",
-                      multiline=False,
-                      size_hint_y=None,
-                      height=dp(48),
-                  )
-                  root.add_widget(self.device_input)
-
-                  root.add_widget(Label(text="Expiry (dd/MM/yyyy):", size_hint_y=None, height=dp(28)))
-                  self.expiry_input = TextInput(
-                      text="31/12/2026",
-                      multiline=False,
-                      size_hint_y=None,
-                      height=dp(48),
-                  )
-                  root.add_widget(self.expiry_input)
-
-                  gen_btn = Button(
-                      text="Generate Key",
-                      size_hint_y=None,
-                      height=dp(50),
-                  )
-                  gen_btn.bind(on_press=self.on_generate)
-                  root.add_widget(gen_btn)
-
-                  self.result_input = TextInput(
-                      hint_text="Generated key will appear here",
-                      readonly=True,
-                      multiline=True,
-                      size_hint_y=None,
-                      height=dp(96),
-                  )
-                  root.add_widget(self.result_input)
-
-                  copy_btn = Button(
-                      text="Copy Key",
-                      size_hint_y=None,
-                      height=dp(48),
-                  )
-                  copy_btn.bind(on_press=self.on_copy)
-                  root.add_widget(copy_btn)
-
-                  self.status_label = Label(text="", size_hint_y=None, height=dp(32))
-                  root.add_widget(self.status_label)
-
-                  return root
-
-              def on_generate(self, _instance):
-                  device = self.device_input.text.strip()
-                  expiry = self.expiry_input.text.strip()
-                  if not device:
-                      self.status_label.text = "Enter Device ID first"
-                      return
-                  try:
-                      key = generate_key(device, expiry)
-                      self.result_input.text = key
-                      self.status_label.text = "Key generated"
-                  except Exception as exc:
-                      self.status_label.text = f"Error: {exc}"
-
-              def on_copy(self, _instance):
-                  if self.result_input.text:
-                      Clipboard.copy(self.result_input.text)
-                      self.status_label.text = "Copied to clipboard"
-
-
-          if __name__ == "__main__":
-              KeygenApp().run()
+          cat << 'EOF' > AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="org.fixkeygen.keygen"
+              android:versionCode="1"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
+              <application
+                  android:label="Crotts Keygen"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
           EOF
 
-      - name: Create buildozer.spec
-        run: |
-          cat << 'EOF' > buildozer.spec
-          [app]
-          title = Crotts Keygen
-          package.name = crottskeygen
-          package.domain = org.fixkeygen
-          source.dir = .
-          source.include_exts = py,png,jpg,kv,atlas
-          version = 1.0
-          requirements = python3,kivy
-          orientation = portrait
-          fullscreen = 0
-          android.permissions = INTERNET
-          android.api = 33
-          android.minapi = 21
-          android.ndk = 25b
-          android.accept_sdk_license = True
-          android.archs = arm64-v8a, armeabi-v7a
+          cat << 'EOF' > src/org/fixkeygen/keygen/MainActivity.java
+          package org.fixkeygen.keygen;
 
-          [buildozer]
-          log_level = 2
-          warn_on_root = 0
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.util.TypedValue;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.text.ParseException;
+          import java.text.SimpleDateFormat;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+              private static final int[] CROTTS_KEYS = {0xA028, 0x02EF, 0xFC4B, 0xD028};
+
+              private EditText deviceInput;
+              private EditText expiryInput;
+              private EditText resultInput;
+
+              private int dp(int value) {
+                  return (int) TypedValue.applyDimension(
+                          TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
+              }
+
+              private static String crotts(String text) {
+                  StringBuilder sb = new StringBuilder(text.length());
+                  for (int i = 0; i < text.length(); i++) {
+                      sb.append((char) (text.charAt(i) ^ CROTTS_KEYS[i % 4]));
+                  }
+                  return sb.toString();
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(Color.parseColor("#121212"));
+                  scroll.setFillViewport(true);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(20);
+                  root.setPadding(pad, dp(36), pad, pad);
+
+                  TextView title = new TextView(this);
+                  title.setText("Crotts Keygen");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+                  title.setPadding(0, 0, 0, dp(18));
+                  root.addView(title);
+
+                  TextView devLabel = new TextView(this);
+                  devLabel.setText("Device (MODEL - SERIAL):");
+                  devLabel.setTextColor(Color.LTGRAY);
+                  root.addView(devLabel);
+
+                  deviceInput = new EditText(this);
+                  deviceInput.setHint("Infinix X6870 - f337bcbba630c82e");
+                  deviceInput.setSingleLine(true);
+                  deviceInput.setTextColor(Color.WHITE);
+                  deviceInput.setHintTextColor(Color.GRAY);
+                  root.addView(deviceInput);
+
+                  TextView expLabel = new TextView(this);
+                  expLabel.setText("Expiry (dd/MM/yyyy):");
+                  expLabel.setTextColor(Color.LTGRAY);
+                  expLabel.setPadding(0, dp(12), 0, 0);
+                  root.addView(expLabel);
+
+                  expiryInput = new EditText(this);
+                  expiryInput.setText("31/12/2026");
+                  expiryInput.setSingleLine(true);
+                  expiryInput.setTextColor(Color.WHITE);
+                  root.addView(expiryInput);
+
+                  Button genBtn = new Button(this);
+                  genBtn.setText("Generate Key");
+                  LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  btnParams.topMargin = dp(16);
+                  root.addView(genBtn, btnParams);
+
+                  resultInput = new EditText(this);
+                  resultInput.setHint("Generated key will appear here");
+                  resultInput.setTextColor(Color.parseColor("#A5D6A7"));
+                  resultInput.setHintTextColor(Color.GRAY);
+                  resultInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                  resultInput.setKeyListener(null);
+                  resultInput.setTextIsSelectable(true);
+                  LinearLayout.LayoutParams resParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  resParams.topMargin = dp(16);
+                  root.addView(resultInput, resParams);
+
+                  Button copyBtn = new Button(this);
+                  copyBtn.setText("Copy Key");
+                  LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  copyParams.topMargin = dp(10);
+                  root.addView(copyBtn, copyParams);
+
+                  genBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          String device = deviceInput.getText().toString().trim();
+                          String expiry = expiryInput.getText().toString().trim();
+                          if (device.isEmpty()) {
+                              Toast.makeText(MainActivity.this, "Enter Device ID first", Toast.LENGTH_SHORT).show();
+                              return;
+                          }
+                          SimpleDateFormat sdf = new SimpleDateFormat("dd/MM/yyyy", Locale.US);
+                          sdf.setLenient(false);
+                          try {
+                              sdf.parse(expiry);
+                          } catch (ParseException e) {
+                              Toast.makeText(MainActivity.this, "Invalid date format (dd/MM/yyyy)", Toast.LENGTH_SHORT).show();
+                              return;
+                          }
+                          resultInput.setText(crotts(device + expiry));
+                      }
+                  });
+
+                  copyBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          String key = resultInput.getText().toString();
+                          if (!key.isEmpty()) {
+                              ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                              cm.setPrimaryClip(ClipData.newPlainText("key", key));
+                              Toast.makeText(MainActivity.this, "Copied!", Toast.LENGTH_SHORT).show();
+                          }
+                      }
+                  });
+
+                  scroll.addView(root);
+                  setContentView(scroll);
+              }
+          }
           EOF
 
-      - name: Build Android APK with Buildozer
+      - name: Compile, Package, and Sign APK (~20s)
         run: |
-          yes | buildozer -v android debug
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)
+
+          "$BUILD_TOOLS/aapt2" link \
+            -o build/base.apk \
+            -I "$PLATFORM/android.jar" \
+            --manifest AndroidManifest.xml \
+            --java build/gen
+
+          javac -source 11 -target 11 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -d build/classes \
+            src/org/fixkeygen/keygen/MainActivity.java
+
+          "$BUILD_TOOLS/d8" \
+            --lib "$PLATFORM/android.jar" \
+            --output build/apk \
+            $(find build/classes -name '*.class')
+
+          zip -j build/base.apk build/apk/classes.dex
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/base.apk build/aligned.apk
+
+          keytool -genkey -v -keystore build/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Keygen,O=Dev,C=IQ"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --out build/crotts-keygen.apk \
+            build/aligned.apk
 
       - name: Upload Keygen APK
         uses: actions/upload-artifact@v4
         with:
           name: crotts-keygen-apk
-          path: bin/*.apk
+          path: build/crotts-keygen.apk
