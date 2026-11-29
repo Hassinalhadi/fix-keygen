@@ -25,15 +25,16 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.keygen"
-              android:versionCode="1"
-              android:versionName="1.0">
+              android:versionCode="2"
+              android:versionName="1.1">
               <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
               <application
                   android:label="Crotts Keygen"
                   android:theme="@android:style/Theme.Material.NoActionBar">
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -47,35 +48,70 @@ jobs:
           package org.fixkeygen.keygen;
 
           import android.app.Activity;
+          import android.app.DatePickerDialog;
           import android.content.ClipData;
           import android.content.ClipboardManager;
           import android.content.Context;
+          import android.content.SharedPreferences;
           import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.text.InputType;
+          import android.text.TextUtils;
           import android.util.TypedValue;
+          import android.view.Gravity;
           import android.view.View;
           import android.widget.Button;
+          import android.widget.DatePicker;
           import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.Toast;
 
+          import org.json.JSONArray;
+          import org.json.JSONException;
+          import org.json.JSONObject;
+
           import java.text.ParseException;
           import java.text.SimpleDateFormat;
+          import java.util.Calendar;
+          import java.util.Date;
           import java.util.Locale;
 
           public class MainActivity extends Activity {
               private static final int[] CROTTS_KEYS = {0xA028, 0x02EF, 0xFC4B, 0xD028};
+              private static final String PREFS_NAME = "crotts_keygen_prefs";
+              private static final String KEY_HISTORY = "key_history_json";
 
               private EditText deviceInput;
               private EditText expiryInput;
               private EditText resultInput;
+              private LinearLayout resultCard;
+              private LinearLayout historyContainer;
+              private TextView historyCountLabel;
 
               private int dp(int value) {
                   return (int) TypedValue.applyDimension(
                           TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
+              }
+
+              private GradientDrawable makeCardBg(String fillHex, String strokeHex, int radiusDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(Color.parseColor(fillHex));
+                  gd.setCornerRadius(dp(radiusDp));
+                  if (strokeHex != null) {
+                      gd.setStroke(dp(1), Color.parseColor(strokeHex));
+                  }
+                  return gd;
+              }
+
+              private GradientDrawable makeBtnBg(String fillHex, int radiusDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(Color.parseColor(fillHex));
+                  gd.setCornerRadius(dp(radiusDp));
+                  return gd;
               }
 
               private static String crotts(String text) {
@@ -86,75 +122,272 @@ jobs:
                   return sb.toString();
               }
 
+              private void styleButton(Button btn, String bgHex, String textHex, int heightDp, int textSp) {
+                  btn.setBackground(makeBtnBg(bgHex, 12));
+                  btn.setTextColor(Color.parseColor(textHex));
+                  btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
+                  btn.setTypeface(Typeface.DEFAULT_BOLD);
+                  btn.setAllCaps(false);
+                  btn.setMinimumHeight(0);
+                  btn.setMinHeight(0);
+                  if (heightDp > 0) {
+                      btn.setHeight(dp(heightDp));
+                  }
+                  btn.setPadding(dp(14), dp(8), dp(14), dp(8));
+              }
+
+              private EditText makeStyledInput(String hint) {
+                  EditText et = new EditText(this);
+                  et.setHint(hint);
+                  et.setTextColor(Color.parseColor("#F1F5F9"));
+                  et.setHintTextColor(Color.parseColor("#64748B"));
+                  et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                  et.setBackground(makeCardBg("#0F172A", "#334155", 10));
+                  et.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  return et;
+              }
+
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  getWindow().setStatusBarColor(Color.parseColor("#0B1120"));
 
                   ScrollView scroll = new ScrollView(this);
-                  scroll.setBackgroundColor(Color.parseColor("#121212"));
+                  scroll.setBackgroundColor(Color.parseColor("#0B1120"));
                   scroll.setFillViewport(true);
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  int pad = dp(20);
-                  root.setPadding(pad, dp(36), pad, pad);
+                  root.setPadding(dp(16), dp(24), dp(16), dp(28));
+
+                  // Header
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.VERTICAL);
+                  header.setPadding(dp(4), 0, dp(4), dp(16));
 
                   TextView title = new TextView(this);
                   title.setText("Crotts Keygen");
-                  title.setTextColor(Color.WHITE);
-                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-                  title.setPadding(0, 0, 0, dp(18));
-                  root.addView(title);
+                  title.setTextColor(Color.parseColor("#F8FAFC"));
+                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  header.addView(title);
+
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("GPS License Key Generator & History");
+                  subtitle.setTextColor(Color.parseColor("#94A3B8"));
+                  subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  subtitle.setPadding(0, dp(2), 0, 0);
+                  header.addView(subtitle);
+                  root.addView(header);
+
+                  // Input Card
+                  LinearLayout inputCard = new LinearLayout(this);
+                  inputCard.setOrientation(LinearLayout.VERTICAL);
+                  inputCard.setBackground(makeCardBg("#1E293B", "#334155", 16));
+                  inputCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
                   TextView devLabel = new TextView(this);
-                  devLabel.setText("Device (MODEL - SERIAL):");
-                  devLabel.setTextColor(Color.LTGRAY);
-                  root.addView(devLabel);
+                  devLabel.setText("Device ID (MODEL - SERIAL)");
+                  devLabel.setTextColor(Color.parseColor("#CBD5E1"));
+                  devLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  devLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                  devLabel.setPadding(0, 0, 0, dp(6));
+                  inputCard.addView(devLabel);
 
-                  deviceInput = new EditText(this);
-                  deviceInput.setHint("Infinix X6870 - f337bcbba630c82e");
+                  LinearLayout devRow = new LinearLayout(this);
+                  devRow.setOrientation(LinearLayout.HORIZONTAL);
+                  devRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                  deviceInput = makeStyledInput("Infinix X6870 - f337bcbba630c82e");
                   deviceInput.setSingleLine(true);
-                  deviceInput.setTextColor(Color.WHITE);
-                  deviceInput.setHintTextColor(Color.GRAY);
-                  root.addView(deviceInput);
+                  LinearLayout.LayoutParams devEtParams = new LinearLayout.LayoutParams(
+                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  devRow.addView(deviceInput, devEtParams);
+
+                  Button pasteBtn = new Button(this);
+                  pasteBtn.setText("Paste");
+                  styleButton(pasteBtn, "#334155", "#E2E8F0", 44, 13);
+                  LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  pasteParams.leftMargin = dp(8);
+                  devRow.addView(pasteBtn, pasteParams);
+                  inputCard.addView(devRow);
 
                   TextView expLabel = new TextView(this);
-                  expLabel.setText("Expiry (dd/MM/yyyy):");
-                  expLabel.setTextColor(Color.LTGRAY);
-                  expLabel.setPadding(0, dp(12), 0, 0);
-                  root.addView(expLabel);
+                  expLabel.setText("Expiry Date (dd/MM/yyyy)");
+                  expLabel.setTextColor(Color.parseColor("#CBD5E1"));
+                  expLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  expLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                  expLabel.setPadding(0, dp(14), 0, dp(6));
+                  inputCard.addView(expLabel);
 
-                  expiryInput = new EditText(this);
+                  LinearLayout expRow = new LinearLayout(this);
+                  expRow.setOrientation(LinearLayout.HORIZONTAL);
+                  expRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                  expiryInput = makeStyledInput("dd/MM/yyyy");
                   expiryInput.setText("31/12/2026");
                   expiryInput.setSingleLine(true);
-                  expiryInput.setTextColor(Color.WHITE);
-                  root.addView(expiryInput);
+                  LinearLayout.LayoutParams expEtParams = new LinearLayout.LayoutParams(
+                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  expRow.addView(expiryInput, expEtParams);
+
+                  Button pickDateBtn = new Button(this);
+                  pickDateBtn.setText("Pick");
+                  styleButton(pickDateBtn, "#334155", "#E2E8F0", 44, 13);
+                  LinearLayout.LayoutParams pickParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  pickParams.leftMargin = dp(8);
+                  expRow.addView(pickDateBtn, pickParams);
+                  inputCard.addView(expRow);
+
+                  // Quick Presets Row
+                  LinearLayout presetRow = new LinearLayout(this);
+                  presetRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams presetRowParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  presetRowParams.topMargin = dp(10);
+
+                  Button p30Btn = new Button(this);
+                  p30Btn.setText("+30 Days");
+                  styleButton(p30Btn, "#0F172A", "#93C5FD", 36, 12);
+                  LinearLayout.LayoutParams pParams1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  presetRow.addView(p30Btn, pParams1);
+
+                  Button p90Btn = new Button(this);
+                  p90Btn.setText("+90 Days");
+                  styleButton(p90Btn, "#0F172A", "#93C5FD", 36, 12);
+                  LinearLayout.LayoutParams pParams2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  pParams2.leftMargin = dp(8);
+                  presetRow.addView(p90Btn, pParams2);
+
+                  Button p1yBtn = new Button(this);
+                  p1yBtn.setText("+1 Year");
+                  styleButton(p1yBtn, "#0F172A", "#93C5FD", 36, 12);
+                  LinearLayout.LayoutParams pParams3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  pParams3.leftMargin = dp(8);
+                  presetRow.addView(p1yBtn, pParams3);
+                  inputCard.addView(presetRow, presetRowParams);
 
                   Button genBtn = new Button(this);
                   genBtn.setText("Generate Key");
-                  LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+                  styleButton(genBtn, "#2563EB", "#FFFFFF", 48, 15);
+                  LinearLayout.LayoutParams genParams = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  btnParams.topMargin = dp(16);
-                  root.addView(genBtn, btnParams);
+                  genParams.topMargin = dp(16);
+                  inputCard.addView(genBtn, genParams);
 
-                  resultInput = new EditText(this);
-                  resultInput.setHint("Generated key will appear here");
-                  resultInput.setTextColor(Color.parseColor("#A5D6A7"));
-                  resultInput.setHintTextColor(Color.GRAY);
+                  root.addView(inputCard);
+
+                  // Result Card
+                  resultCard = new LinearLayout(this);
+                  resultCard.setOrientation(LinearLayout.VERTICAL);
+                  resultCard.setBackground(makeCardBg("#0F291E", "#10B981", 16));
+                  resultCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+                  resultCard.setVisibility(View.GONE);
+                  LinearLayout.LayoutParams resCardParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  resCardParams.topMargin = dp(14);
+
+                  TextView resLabel = new TextView(this);
+                  resLabel.setText("Generated Key");
+                  resLabel.setTextColor(Color.parseColor("#6EE7B7"));
+                  resLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  resLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                  resLabel.setPadding(0, 0, 0, dp(6));
+                  resultCard.addView(resLabel);
+
+                  resultInput = makeStyledInput("");
+                  resultInput.setTextColor(Color.parseColor("#A7F3D0"));
                   resultInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
                   resultInput.setKeyListener(null);
                   resultInput.setTextIsSelectable(true);
-                  LinearLayout.LayoutParams resParams = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  resParams.topMargin = dp(16);
-                  root.addView(resultInput, resParams);
+                  resultCard.addView(resultInput);
 
                   Button copyBtn = new Button(this);
                   copyBtn.setText("Copy Key");
+                  styleButton(copyBtn, "#10B981", "#06281E", 44, 14);
                   LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                   copyParams.topMargin = dp(10);
-                  root.addView(copyBtn, copyParams);
+                  resultCard.addView(copyBtn, copyParams);
+
+                  root.addView(resultCard, resCardParams);
+
+                  // History Header
+                  LinearLayout histHeader = new LinearLayout(this);
+                  histHeader.setOrientation(LinearLayout.HORIZONTAL);
+                  histHeader.setGravity(Gravity.CENTER_VERTICAL);
+                  LinearLayout.LayoutParams histHeaderParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  histHeaderParams.topMargin = dp(20);
+                  histHeaderParams.bottomMargin = dp(8);
+
+                  historyCountLabel = new TextView(this);
+                  historyCountLabel.setText("Key History (0)");
+                  historyCountLabel.setTextColor(Color.parseColor("#E2E8F0"));
+                  historyCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                  historyCountLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                  LinearLayout.LayoutParams hcParams = new LinearLayout.LayoutParams(
+                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  histHeader.addView(historyCountLabel, hcParams);
+
+                  Button clearAllBtn = new Button(this);
+                  clearAllBtn.setText("Clear All");
+                  styleButton(clearAllBtn, "#3F1D2B", "#FCA5A5", 34, 12);
+                  histHeader.addView(clearAllBtn);
+                  root.addView(histHeader, histHeaderParams);
+
+                  historyContainer = new LinearLayout(this);
+                  historyContainer.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(historyContainer);
+
+                  // Listeners
+                  pasteBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                              CharSequence text = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                              if (text != null) {
+                                  deviceInput.setText(text.toString().trim());
+                              }
+                          }
+                      }
+                  });
+
+                  pickDateBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          Calendar cal = Calendar.getInstance();
+                          new DatePickerDialog(MainActivity.this, new DatePickerDialog.OnDateSetListener() {
+                              @Override
+                              public void onDateSet(DatePicker view, int year, int month, int dayOfMonth) {
+                                  String formatted = String.format(Locale.US, "%02d/%02d/%04d", dayOfMonth, month + 1, year);
+                                  expiryInput.setText(formatted);
+                              }
+                          }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
+                      }
+                  });
+
+                  p30Btn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          setDaysOffset(30);
+                      }
+                  });
+                  p90Btn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          setDaysOffset(90);
+                      }
+                  });
+                  p1yBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          setDaysOffset(365);
+                      }
+                  });
 
                   genBtn.setOnClickListener(new View.OnClickListener() {
                       @Override
@@ -173,24 +406,193 @@ jobs:
                               Toast.makeText(MainActivity.this, "Invalid date format (dd/MM/yyyy)", Toast.LENGTH_SHORT).show();
                               return;
                           }
-                          resultInput.setText(crotts(device + expiry));
+                          String key = crotts(device + expiry);
+                          resultInput.setText(key);
+                          resultCard.setVisibility(View.VISIBLE);
+                          saveToHistory(device, expiry, key);
+                          renderHistory();
                       }
                   });
 
                   copyBtn.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
-                          String key = resultInput.getText().toString();
-                          if (!key.isEmpty()) {
-                              ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                              cm.setPrimaryClip(ClipData.newPlainText("key", key));
-                              Toast.makeText(MainActivity.this, "Copied!", Toast.LENGTH_SHORT).show();
-                          }
+                          copyText(resultInput.getText().toString());
                       }
                   });
 
+                  clearAllBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(KEY_HISTORY).apply();
+                          renderHistory();
+                          Toast.makeText(MainActivity.this, "History cleared", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+
+                  renderHistory();
                   scroll.addView(root);
                   setContentView(scroll);
+              }
+
+              private void setDaysOffset(int days) {
+                  Calendar cal = Calendar.getInstance();
+                  cal.add(Calendar.DAY_OF_YEAR, days);
+                  SimpleDateFormat sdf = new SimpleDateFormat("dd/MM/yyyy", Locale.US);
+                  expiryInput.setText(sdf.format(cal.getTime()));
+              }
+
+              private void copyText(String text) {
+                  if (!TextUtils.isEmpty(text)) {
+                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(ClipData.newPlainText("key", text));
+                      Toast.makeText(this, "Copied!", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              private JSONArray loadHistory() {
+                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                  String raw = prefs.getString(KEY_HISTORY, "[]");
+                  try {
+                      return new JSONArray(raw);
+                  } catch (JSONException e) {
+                      return new JSONArray();
+                  }
+              }
+
+              private void saveToHistory(String device, String expiry, String key) {
+                  JSONArray arr = loadHistory();
+                  JSONArray updated = new JSONArray();
+                  JSONObject entry = new JSONObject();
+                  try {
+                      String now = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date());
+                      entry.put("device", device);
+                      entry.put("expiry", expiry);
+                      entry.put("key", key);
+                      entry.put("time", now);
+                      updated.put(entry);
+                      for (int i = 0; i < Math.min(arr.length(), 49); i++) {
+                          updated.put(arr.getJSONObject(i));
+                      }
+                  } catch (JSONException ignored) {
+                  }
+                  getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_HISTORY, updated.toString())
+                          .apply();
+              }
+
+              private void deleteHistoryItem(int index) {
+                  JSONArray arr = loadHistory();
+                  JSONArray updated = new JSONArray();
+                  for (int i = 0; i < arr.length(); i++) {
+                      if (i != index) {
+                          try {
+                              updated.put(arr.get(i));
+                          } catch (JSONException ignored) {
+                          }
+                      }
+                  }
+                  getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_HISTORY, updated.toString())
+                          .apply();
+                  renderHistory();
+              }
+
+              private void renderHistory() {
+                  historyContainer.removeAllViews();
+                  JSONArray arr = loadHistory();
+                  historyCountLabel.setText("Key History (" + arr.length() + ")");
+
+                  if (arr.length() == 0) {
+                      TextView empty = new TextView(this);
+                      empty.setText("No keys generated yet.");
+                      empty.setTextColor(Color.parseColor("#64748B"));
+                      empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                      empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+                      historyContainer.addView(empty);
+                      return;
+                  }
+
+                  for (int i = 0; i < arr.length(); i++) {
+                      final int idx = i;
+                      try {
+                          JSONObject item = arr.getJSONObject(i);
+                          final String dev = item.optString("device", "");
+                          final String exp = item.optString("expiry", "");
+                          final String key = item.optString("key", "");
+                          final String time = item.optString("time", "");
+
+                          LinearLayout card = new LinearLayout(this);
+                          card.setOrientation(LinearLayout.VERTICAL);
+                          card.setBackground(makeCardBg("#1E293B", "#334155", 14));
+                          card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                          LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                                  LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                          cardParams.bottomMargin = dp(10);
+
+                          TextView devTv = new TextView(this);
+                          devTv.setText(dev);
+                          devTv.setTextColor(Color.parseColor("#F8FAFC"));
+                          devTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                          devTv.setTypeface(Typeface.DEFAULT_BOLD);
+                          card.addView(devTv);
+
+                          TextView metaTv = new TextView(this);
+                          metaTv.setText("Exp: " + exp + "   •   " + time);
+                          metaTv.setTextColor(Color.parseColor("#94A3B8"));
+                          metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                          metaTv.setPadding(0, dp(2), 0, dp(6));
+                          card.addView(metaTv);
+
+                          TextView keyTv = new TextView(this);
+                          keyTv.setText(key);
+                          keyTv.setTextColor(Color.parseColor("#6EE7B7"));
+                          keyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                          keyTv.setTextIsSelectable(true);
+                          keyTv.setBackground(makeCardBg("#0F172A", null, 8));
+                          keyTv.setPadding(dp(10), dp(8), dp(10), dp(8));
+                          card.addView(keyTv);
+
+                          LinearLayout actions = new LinearLayout(this);
+                          actions.setOrientation(LinearLayout.HORIZONTAL);
+                          LinearLayout.LayoutParams actParams = new LinearLayout.LayoutParams(
+                                  LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                          actParams.topMargin = dp(8);
+
+                          Button copyItemBtn = new Button(this);
+                          copyItemBtn.setText("Copy");
+                          styleButton(copyItemBtn, "#1E3A8A", "#BFDBFE", 36, 12);
+                          LinearLayout.LayoutParams cParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                          actions.addView(copyItemBtn, cParams);
+
+                          Button delItemBtn = new Button(this);
+                          delItemBtn.setText("Delete");
+                          styleButton(delItemBtn, "#3F1D2B", "#FCA5A5", 36, 12);
+                          LinearLayout.LayoutParams dParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                          dParams.leftMargin = dp(8);
+                          actions.addView(delItemBtn, dParams);
+
+                          copyItemBtn.setOnClickListener(new View.OnClickListener() {
+                              @Override
+                              public void onClick(View v) {
+                                  copyText(key);
+                              }
+                          });
+
+                          delItemBtn.setOnClickListener(new View.OnClickListener() {
+                              @Override
+                              public void onClick(View v) {
+                                  deleteHistoryItem(idx);
+                              }
+                          });
+
+                          card.addView(actions, actParams);
+                          historyContainer.addView(card, cardParams);
+                      } catch (JSONException ignored) {
+                      }
+                  }
               }
           }
           EOF
@@ -206,7 +608,7 @@ jobs:
             --manifest AndroidManifest.xml \
             --java build/gen
 
-          javac -source 11 -target 11 \
+          javac -source 8 -target 8 \
             -bootclasspath "$PLATFORM/android.jar" \
             -d build/classes \
             src/org/fixkeygen/keygen/MainActivity.java
