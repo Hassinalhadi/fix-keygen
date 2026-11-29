@@ -1,0 +1,139 @@
+name: Fix GPS APK Key Crash
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'gps.apk'
+      - '.github/workflows/fix-gps-crash.yml'
+
+jobs:
+  fix-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download Apktool
+        run: |
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
+
+      - name: Decompile gps.apk
+        run: |
+          java -jar apktool.jar d -f gps.apk -o build/gps_src
+
+      - name: Patch NullPointerException in Date.after()
+        run: |
+          python3 - << 'EOF'
+          import glob
+          import re
+          import sys
+
+          matches = glob.glob("build/gps_src/smali*/com/iret/patcher/indonesia$op2$100000002.smali")
+          if not matches:
+              print("ERROR: Target smali file not found!", file=sys.stderr)
+              sys.exit(1)
+
+          target = matches[0]
+          with open(target, "r", encoding="utf-8") as f:
+              lines = f.readlines()
+
+          in_onclick = False
+          patched = False
+          out = []
+          i = 0
+
+          while i < len(lines):
+              line = lines[i]
+              if ".method public onClick(" in line:
+                  in_onclick = True
+              elif in_onclick and ".end method" in line:
+                  in_onclick = False
+
+              if in_onclick and "Ljava/util/Date;->after(Ljava/util/Date;)Z" in line:
+                  m = re.search(r"invoke-virtual\s+\{([vp]\d+),\s*([vp]\d+)\},\s*Ljava/util/Date;->after\(Ljava/util/Date;\)Z", line)
+                  if not m:
+                      print(f"ERROR: Unexpected invoke-virtual format: {line}", file=sys.stderr)
+                      sys.exit(1)
+
+                  date_arg_reg = m.group(2)
+
+                  # Find the following if-nez label (jump target when date check fails)
+                  fail_label = None
+                  for j in range(i + 1, min(i + 10, len(lines))):
+                      lm = re.search(r"if-nez\s+[vp]\d+,\s*(:[A-Za-z0-9_]+)", lines[j])
+                      if lm:
+                          fail_label = lm.group(1)
+                          break
+
+                  if not fail_label:
+                      print("ERROR: Could not find if-nez fail label after Date.after()", file=sys.stderr)
+                      sys.exit(1)
+
+                  guard = f"    if-eqz {date_arg_reg}, {fail_label}\n"
+                  if not out or out[-1].strip() != guard.strip():
+                      out.append(guard)
+                  patched = True
+
+              out.append(line)
+              i += 1
+
+          if not patched:
+              print("ERROR: Date.after() call not found in onClick!", file=sys.stderr)
+              sys.exit(1)
+
+          with open(target, "w", encoding="utf-8") as f:
+              f.writelines(out)
+
+          print(f"Successfully patched {target}")
+          EOF
+
+      - name: Rebuild APK
+        run: |
+          java -jar apktool.jar b build/gps_src -o build/gps-unsigned.apk
+
+      - name: Align & Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/gps-unsigned.apk build/gps-aligned.apk
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > build/release.keystore
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/release.keystore \
+              --ks-pass "pass:$KEYSTORE_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out build/gps-fixed.apk \
+              build/gps-aligned.apk
+          else
+            keytool -genkey -v -keystore build/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=FixKeygen,O=Dev,C=IQ"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out build/gps-fixed.apk \
+              build/gps-aligned.apk
+          fi
+
+      - name: Upload Fixed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: gps-fixed-apk
+          path: build/gps-fixed.apk
