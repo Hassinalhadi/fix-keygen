@@ -1,0 +1,109 @@
+name: KabirGPS License Keygen
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_id:
+        description: "Device ID (from the app's lock screen)"
+        required: true
+        type: string
+      expiry_ymd:
+        description: "Expiry date (YYYYMMDD), e.g. 20261231 (leave empty to use days)"
+        required: false
+        default: ""
+        type: string
+      days:
+        description: "Valid days from today (UTC) if expiry_ymd is empty"
+        required: false
+        default: "30"
+        type: string
+      label:
+        description: "Optional customer/device note"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  generate-license:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate compatible token & update licenses.yml
+        env:
+          INPUT_DEVICE_ID: ${{ github.event.inputs.device_id }}
+          INPUT_EXPIRY_YMD: ${{ github.event.inputs.expiry_ymd }}
+          INPUT_DAYS: ${{ github.event.inputs.days }}
+          INPUT_LABEL: ${{ github.event.inputs.label }}
+        run: |
+          python3 - << 'EOF'
+          import datetime
+          import hashlib
+          import hmac
+          import os
+          import re
+
+          SECRET = b"kabir_on_fire*"
+
+          device_id = os.environ["INPUT_DEVICE_ID"].strip().upper()
+          if not device_id:
+              raise SystemExit("Error: device_id is required.")
+
+          expiry_ymd = os.environ["INPUT_EXPIRY_YMD"].strip()
+          if not expiry_ymd:
+              days = int(os.environ.get("INPUT_DAYS", "30").strip() or "30")
+              target_date = datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=days)
+              expiry_ymd = target_date.strftime("%Y%m%d")
+          elif not re.fullmatch(r"\d{8}", expiry_ymd):
+              raise SystemExit("Error: expiry_ymd must be 8 digits in YYYYMMDD format.")
+
+          payload = f"{device_id}|{expiry_ymd}".encode("utf-8")
+          sig = hmac.new(SECRET, payload, hashlib.sha256).hexdigest()[:32].lower()
+          token = f"{expiry_ymd}-{sig}"
+
+          print("=========================================")
+          print(f"Device ID : {device_id}")
+          print(f"Expiry    : {expiry_ymd} (23:59:59 UTC)")
+          print(f"Token     : {token}")
+          print("=========================================")
+
+          # Append record to licenses.yml
+          label = os.environ.get("INPUT_LABEL", "").strip().replace('"', '\\"')
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          entry = (
+              f"- device_id: \"{device_id}\"\n"
+              f"  expiry_ymd: \"{expiry_ymd}\"\n"
+              f"  token: \"{token}\"\n"
+              f"  label: \"{label}\"\n"
+              f"  issued_at_utc: \"{now_iso}\"\n"
+          )
+
+          if not os.path.exists("licenses.yml"):
+              with open("licenses.yml", "w", encoding="utf-8") as f:
+                  f.write("licenses:\n")
+
+          with open("licenses.yml", "a", encoding="utf-8") as f:
+              # Indent under licenses:
+              for line in entry.splitlines():
+                  f.write(f"  {line}\n")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as s:
+                  s.write("### Generated KabirGPS License\n")
+                  s.write(f"- **Device ID:** `{device_id}`\n")
+                  s.write(f"- **Expiry:** `{expiry_ymd}`\n")
+                  s.write(f"- **Token:** `{token}`\n")
+          EOF
+
+      - name: Commit licenses.yml
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add licenses.yml
+          git diff --cached --quiet || git commit -m "Issue license for ${{ github.event.inputs.device_id }}"
+          git push
