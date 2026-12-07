@@ -1,0 +1,445 @@
+name: Patch gps1.apk for Keygen.yml
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'gps1.apk'
+      - '.github/workflows/patch-gps1-keygen.yml'
+
+jobs:
+  patch-gps1:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download Apktool
+        run: |
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
+
+      - name: Build KabirGPS-compatible License.smali
+        run: |
+          mkdir -p build/patch_java/go/gufran/gps build/patch_classes build/patch_dex build/patch_apk
+
+          cat << 'EOF' > build/patch_java/go/gufran/gps/License.java
+          package go.gufran.gps;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.provider.Settings;
+
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.TimeZone;
+
+          import javax.crypto.Mac;
+          import javax.crypto.spec.SecretKeySpec;
+
+          public class License {
+              private static final String PREFS = "kabir_license_prefs";
+              private static final String KEY_TOKEN = "token";
+              private static final String KEY_EXPIRY_YMD = "expiry_ymd";
+              private static final String SECRET = "kabir_on_fire*";
+
+              public static String device(Context ctx) {
+                  if (ctx == null) return "";
+                  try {
+                      String id = Settings.Secure.getString(
+                              ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+                      return id == null ? "" : id.trim().toUpperCase(Locale.US);
+                  } catch (Throwable t) {
+                      return "";
+                  }
+              }
+
+              public static String deviceLabel(Context ctx) {
+                  String id = device(ctx);
+                  String model = Build.MODEL == null ? "" : Build.MODEL.trim().toUpperCase(Locale.US);
+                  if (!model.isEmpty() && !id.isEmpty()) {
+                      return model + " - " + id;
+                  }
+                  return id;
+              }
+
+              public static boolean ok(Context ctx) {
+                  if (ctx == null) return false;
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String token = sp.getString(KEY_TOKEN, "");
+                  if (token == null || token.isEmpty()) return false;
+                  return "ok".equals(validate(ctx, token, false));
+              }
+
+              public static String activate(Context ctx, String key) {
+                  return validate(ctx, key, true);
+              }
+
+              private static String validate(Context ctx, String rawKey, boolean saveOnOk) {
+                  if (ctx == null || rawKey == null) return "bad";
+                  String key = rawKey.trim();
+                  int dash = key.indexOf('-');
+                  if (dash <= 0 || dash >= key.length() - 1) return "bad";
+
+                  String expiryYmd = key.substring(0, dash).trim();
+                  String sigHex = key.substring(dash + 1).trim().toLowerCase(Locale.US);
+
+                  if (!expiryYmd.matches("\\d{8}") || !sigHex.matches("[0-9a-f]{32}")) {
+                      return "bad";
+                  }
+
+                  String devId = device(ctx);
+                  if (devId.isEmpty()) return "bad";
+
+                  String expectedSig = hmacHex32(devId + "|" + expiryYmd);
+                  if (expectedSig == null) return "bad";
+
+                  if (!MessageDigest.isEqual(
+                          expectedSig.getBytes(StandardCharsets.US_ASCII),
+                          sigHex.getBytes(StandardCharsets.US_ASCII))) {
+                      return "bad";
+                  }
+
+                  long expiryEndMs = parseExpiryEndUtcMs(expiryYmd);
+                  if (expiryEndMs <= 0L) return "bad";
+                  if (System.currentTimeMillis() > expiryEndMs) {
+                      return "expired";
+                  }
+
+                  if (saveOnOk) {
+                      ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                              .edit()
+                              .putString(KEY_TOKEN, expiryYmd + "-" + sigHex)
+                              .putString(KEY_EXPIRY_YMD, expiryYmd)
+                              .apply();
+                  }
+                  return "ok";
+              }
+
+              private static String hmacHex32(String payload) {
+                  try {
+                      Mac mac = Mac.getInstance("HmacSHA256");
+                      mac.init(new SecretKeySpec(
+                              SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                      byte[] digest = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+                      StringBuilder sb = new StringBuilder(32);
+                      for (int i = 0; i < 16 && i < digest.length; i++) {
+                          sb.append(String.format(Locale.US, "%02x", digest[i] & 0xFF));
+                      }
+                      return sb.toString();
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private static long parseExpiryEndUtcMs(String ymd) {
+                  try {
+                      SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", Locale.US);
+                      sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                      sdf.setLenient(false);
+                      Date d = sdf.parse(ymd);
+                      if (d == null) return -1L;
+                      return d.getTime() + 86399999L;
+                  } catch (Throwable t) {
+                      return -1L;
+                  }
+              }
+
+              public static String expiryLine(Context ctx) {
+                  if (ctx == null) return "";
+                  String ymd = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                          .getString(KEY_EXPIRY_YMD, "");
+                  if (ymd == null || ymd.length() != 8) return "";
+                  try {
+                      SimpleDateFormat inFmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
+                      inFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                      Date d = inFmt.parse(ymd);
+                      if (d == null) return ymd;
+                      SimpleDateFormat outFmt = new SimpleDateFormat("dd MMM yyyy", Locale.US);
+                      outFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                      return outFmt.format(d);
+                  } catch (Throwable t) {
+                      return ymd;
+                  }
+              }
+
+              public static void clear(Context ctx) {
+                  if (ctx == null) return;
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+              }
+
+              public static void reopen(final Activity a) {
+                  if (a == null) return;
+                  try {
+                      a.runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              try {
+                                  a.recreate();
+                              } catch (Throwable ignored) {
+                              }
+                          }
+                      });
+                  } catch (Throwable ignored) {
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > build/patch_apk/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="go.gufran.gps.patch"
+              android:versionCode="1"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="33" />
+          </manifest>
+          EOF
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)
+
+          "$BUILD_TOOLS/aapt2" link \
+            -o build/patch_apk/base.apk \
+            -I "$PLATFORM/android.jar" \
+            --manifest build/patch_apk/AndroidManifest.xml
+
+          javac -source 8 -target 8 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -d build/patch_classes \
+            build/patch_java/go/gufran/gps/License.java
+
+          "$BUILD_TOOLS/d8" \
+            --lib "$PLATFORM/android.jar" \
+            --output build/patch_dex \
+            $(find build/patch_classes -name '*.class')
+
+          zip -j build/patch_apk/base.apk build/patch_dex/classes.dex
+          java -jar apktool.jar d -f build/patch_apk/base.apk -o build/patch_smali_src
+
+      - name: Decompile gps1.apk
+        run: |
+          java -jar apktool.jar d -f gps1.apk -o build/gps_src
+
+      - name: Patch License, Guard, MainActivity, and license.html
+        run: |
+          python3 - << 'EOF'
+          import glob
+          import os
+          import re
+          import shutil
+          import sys
+
+          # 1. Replace License*.smali in gps_src with compiled License*.smali
+          existing_license = glob.glob("build/gps_src/smali*/go/gufran/gps/License*.smali")
+          if not existing_license:
+              sys.exit("ERROR: License*.smali not found in decompiled gps1.apk")
+
+          target_dir = os.path.dirname(existing_license[0])
+          for f in existing_license:
+              os.remove(f)
+
+          new_license = glob.glob("build/patch_smali_src/smali*/go/gufran/gps/License*.smali")
+          if not new_license:
+              sys.exit("ERROR: Compiled License*.smali not found")
+
+          for f in new_license:
+              shutil.copy2(f, os.path.join(target_dir, os.path.basename(f)))
+          print(f"Replaced {len(new_license)} License smali file(s) in {target_dir}")
+
+          # 2. Neutralize Guard.check(Context) so re-signing gps1.apk works cleanly
+          guard_files = glob.glob("build/gps_src/smali*/go/gufran/gps/Guard.smali")
+          for gf in guard_files:
+              with open(gf, "r", encoding="utf-8") as f:
+                  content = f.read()
+              patched_guard = re.sub(
+                  r"(\.method public static check\(Landroid/content/Context;\)V\n).*?(\.end method)",
+                  r"\1    .locals 0\n\n    return-void\n\2",
+                  content,
+                  flags=re.DOTALL,
+              )
+              with open(gf, "w", encoding="utf-8") as f:
+                  f.write(patched_guard)
+              print(f"Patched Guard.check in {gf}")
+
+          # 3. Add @JavascriptInterface getDeviceId() to MainActivity$Controls.smali
+          controls_files = glob.glob("build/gps_src/smali*/go/gufran/gps/MainActivity$Controls.smali")
+          if not controls_files:
+              sys.exit("ERROR: MainActivity$Controls.smali not found")
+
+          cf = controls_files[0]
+          with open(cf, "r", encoding="utf-8") as f:
+              ctrl = f.read()
+
+          if "getDeviceId()Ljava/lang/String;" not in ctrl:
+              anchor = ".method public getExpiry()Ljava/lang/String;"
+              if anchor not in ctrl:
+                  sys.exit("ERROR: getExpiry() anchor not found in MainActivity$Controls.smali")
+              method_smali = (
+                  ".method public getDeviceId()Ljava/lang/String;\n"
+                  "    .locals 1\n"
+                  "    .annotation runtime Landroid/webkit/JavascriptInterface;\n"
+                  "    .end annotation\n\n"
+                  "    iget-object v0, p0, Lgo/gufran/gps/MainActivity$Controls;->this$0:Lgo/gufran/gps/MainActivity;\n\n"
+                  "    invoke-static {v0}, Lgo/gufran/gps/License;->deviceLabel(Landroid/content/Context;)Ljava/lang/String;\n\n"
+                  "    move-result-object v0\n\n"
+                  "    return-object v0\n"
+                  ".end method\n\n"
+              )
+              ctrl = ctrl.replace(anchor, method_smali + anchor, 1)
+              with open(cf, "w", encoding="utf-8") as f:
+                  f.write(ctrl)
+              print(f"Added getDeviceId() to {cf}")
+
+          # 4. Update assets/license.html to support keygen.yml tokens & COPY ID
+          html_path = "build/gps_src/assets/license.html"
+          if not os.path.exists(html_path):
+              sys.exit("ERROR: assets/license.html not found")
+
+          new_html = """<!doctype html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>GPS — Activation</title>
+          <style>
+          *{box-sizing:border-box;margin:0;padding:0}
+          body{background:#0d1117;color:#e6ebf2;font:16px system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
+          .card{background:#161a22;border:1px solid #2c3442;border-radius:18px;padding:28px 22px;width:100%;max-width:420px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+          .logo{width:56px;height:56px;margin-bottom:10px}
+          h1{font-size:26px;letter-spacing:1px}h1 span{color:#22c55e}
+          .sub{color:#9aa4b2;font-size:14px;margin:8px 0 18px}
+          .devbox{background:#0d1117;border:1px solid #2c3442;border-radius:12px;padding:10px 12px;margin-bottom:14px;display:flex;align-items:center;gap:8px;justify-content:space-between}
+          .devid{font:600 12px ui-monospace,monospace;color:#93c5fd;word-break:break-all;text-align:left;flex:1}
+          .copybtn{width:auto;margin:0;padding:8px 12px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;font:700 12px system-ui;cursor:pointer;white-space:nowrap}
+          input{width:100%;background:#0d1117;border:1px solid #2c3442;border-radius:12px;color:#8ce5be;font:600 14px ui-monospace,monospace;text-align:center;padding:14px;outline:none}
+          input:focus{border-color:#22c55e}
+          button.main{width:100%;margin-top:14px;background:#22c55e;color:#0b0e13;border:none;border-radius:12px;font:800 17px system-ui;padding:14px;cursor:pointer}
+          button.main:disabled{opacity:.5}
+          .msg{margin-top:16px;font-size:14px;min-height:20px;color:#f4b400}
+          .msg.ok{color:#22c55e}
+          .msg.err{color:#ff8a80}
+          .lang{position:absolute;top:14px;right:16px;background:transparent;border:1px solid #2c3442;border-radius:8px;color:#9aa4b2;padding:6px 10px;font-size:13px;width:auto;margin:0}
+          .foot{color:#5f6672;font-size:12px;margin-top:18px}
+          </style>
+          </head>
+          <body>
+          <button class="lang" id="langBtn">عربي</button>
+          <div class="card">
+          <svg class="logo" viewBox="0 0 24 24"><path fill="#22c55e" d="M12 2C8.1 2 5 5.1 5 9c0 5.2 7 13 7 13s7-7.8 7-13c0-3.9-3.1-7-7-7z"/><circle cx="12" cy="9" r="2.6" fill="#0d1117"/></svg>
+          <h1>GPS <span>LICENSE</span></h1>
+          <div class="sub" id="sub">Enter your license token to activate</div>
+          <div class="devbox">
+            <div class="devid" id="devIdText">Loading...</div>
+            <button type="button" class="copybtn" id="copyIdBtn">COPY ID</button>
+          </div>
+          <input id="key" placeholder="YYYYMMDD-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button class="main" id="go">Activate</button>
+          <div class="msg" id="msg"></div>
+          <div class="foot" id="foot">Offline activation — works without internet.</div>
+          </div>
+          <script>
+          const el=id=>document.getElementById(id);
+          let lang=localStorage.getItem('afzal_lang')||'en';
+          const STR={
+           en:{sub:'Enter your license token to activate',go:'Activate',foot:'Offline activation — works without internet.',checking:'Verifying token…',bad:'Invalid token for this device.',expired:'This token has expired.',ok:'Activated! Opening app…',empty:'Please enter the token.',copy:'COPY ID',copied:'COPIED!'},
+           ar:{sub:'أدخل رمز التفعيل لتنشيط التطبيق',go:'تفعيل',foot:'تفعيل مباشر بدون إنترنت.',checking:'جارٍ التحقق من الرمز…',bad:'الرمز غير صالح لهذا الجهاز.',expired:'انتهت صلاحية هذا الرمز.',ok:'تم التفعيل! جارٍ فتح التطبيق…',empty:'أدخل الرمز من فضلك.',copy:'نسخ المعرّف',copied:'تم النسخ!'}
+          };
+          function t(k){return STR[lang][k];}
+          function applyLang(){
+           document.documentElement.lang=lang;document.documentElement.dir=lang==='ar'?'rtl':'ltr';
+           el('sub').textContent=t('sub');el('go').textContent=t('go');el('foot').textContent=t('foot');
+           el('copyIdBtn').textContent=t('copy');el('langBtn').textContent=lang==='en'?'عربي':'EN';
+          }
+          el('langBtn').onclick=()=>{lang=lang==='en'?'ar':'en';localStorage.setItem('afzal_lang',lang);applyLang();};
+          let devId='';
+          try{devId=Device.getDeviceId()||'';}catch(e){}
+          el('devIdText').textContent=devId||'Unavailable';
+          el('copyIdBtn').onclick=()=>{
+           if(!devId)return;
+           if(navigator.clipboard&&navigator.clipboard.writeText){
+            navigator.clipboard.writeText(devId).catch(()=>{});
+           }else{
+            const ta=document.createElement('textarea');ta.value=devId;document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);
+           }
+           el('copyIdBtn').textContent=t('copied');
+           setTimeout(()=>{el('copyIdBtn').textContent=t('copy');},1500);
+          };
+          function show(txt,cls){const m=el('msg');m.textContent=txt;m.className='msg '+(cls||'');}
+          function activate(){
+           const k=el('key').value.trim();
+           if(!k){show(t('empty'),'err');return;}
+           el('go').disabled=true;show(t('checking'));
+           setTimeout(()=>{
+            let r='';
+            try{r=Device.licenseActivate(k);}catch(e){r='bad';}
+            el('go').disabled=false;
+            if(r==='ok'){show(t('ok'),'ok');setTimeout(()=>Device.openMap(),400);return;}
+            show(r==='expired'?t('expired'):t('bad'),'err');
+           },60);
+          }
+          el('go').onclick=activate;
+          el('key').addEventListener('keydown',e=>{if(e.key==='Enter')activate();});
+          applyLang();
+          </script>
+          </body>
+          </html>
+          """
+          with open(html_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(line[10:] if line.startswith("          ") else line for line in new_html.splitlines()))
+          print("Updated assets/license.html")
+          EOF
+
+      - name: Rebuild APK
+        run: |
+          java -jar apktool.jar b build/gps_src -o build/gps1-unsigned.apk
+
+      - name: Align & Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/gps1-unsigned.apk build/gps1-aligned.apk
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > build/release.keystore
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/release.keystore \
+              --ks-pass "pass:$KEYSTORE_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out build/gps1-keygen-ready.apk \
+              build/gps1-aligned.apk
+          else
+            keytool -genkey -v -keystore build/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=FixKeygen,O=Dev,C=IQ"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out build/gps1-keygen-ready.apk \
+              build/gps1-aligned.apk
+          fi
+
+      - name: Upload Patched APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: gps1-keygen-ready-apk
+          path: build/gps1-keygen-ready.apk
