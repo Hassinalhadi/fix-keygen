@@ -281,7 +281,7 @@ jobs:
         run: |
           java -jar apktool.jar d -f gps1.apk -o build/gps_src
 
-      - name: Patch License, Guard, MainActivity, and license.html
+      - name: Patch License, Guard, PinGate, ImportGuard, MainActivity, and license.html
         run: |
           python3 - << 'EOF'
           import glob
@@ -321,6 +321,40 @@ jobs:
               with open(gf, "w", encoding="utf-8") as f:
                   f.write(patched_guard)
               print(f"Patched Guard.check in {gf}")
+
+          # 2b. Bypass PinGate.ask(Activity, Runnable) so Bluetooth GPS screen & import open directly
+          pin_files = glob.glob("build/gps_src/smali*/go/gufran/gps/PinGate.smali")
+          for pf in pin_files:
+              with open(pf, "r", encoding="utf-8") as f:
+                  content = f.read()
+              patched_pin, count = re.subn(
+                  r"(\.method public static ask\(Landroid/app/Activity;Ljava/lang/Runnable;\)V\n).*?(\.end method)",
+                  r"\1    .locals 0\n\n    if-eqz p1, :cond_ret\n\n    invoke-interface {p1}, Ljava/lang/Runnable;->run()V\n\n    :cond_ret\n    return-void\n\2",
+                  content,
+                  flags=re.DOTALL,
+              )
+              if count == 0:
+                  sys.exit(f"ERROR: PinGate.ask method not found in {pf}")
+              with open(pf, "w", encoding="utf-8") as f:
+                  f.write(patched_pin)
+              print(f"Patched PinGate.ask in {pf}")
+
+          # 2c. Bypass ImportGuard.verifyApk(Context, Uri) so any APK/ZIP with cert+key can be imported
+          ig_files = glob.glob("build/gps_src/smali*/go/gufran/gps/ImportGuard.smali")
+          for igf in ig_files:
+              with open(igf, "r", encoding="utf-8") as f:
+                  content = f.read()
+              patched_ig, count = re.subn(
+                  r"(\.method public static verifyApk\(Landroid/content/Context;Landroid/net/Uri;\)Z\n).*?(\.end method)",
+                  r"\1    .locals 1\n\n    const/4 v0, 0x1\n\n    return v0\n\2",
+                  content,
+                  flags=re.DOTALL,
+              )
+              if count == 0:
+                  sys.exit(f"ERROR: ImportGuard.verifyApk method not found in {igf}")
+              with open(igf, "w", encoding="utf-8") as f:
+                  f.write(patched_ig)
+              print(f"Patched ImportGuard.verifyApk in {igf}")
 
           # 3. Add @JavascriptInterface getDeviceId() to MainActivity$Controls.smali
           controls_files = glob.glob("build/gps_src/smali*/go/gufran/gps/MainActivity$Controls.smali")
