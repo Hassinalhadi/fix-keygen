@@ -53,6 +53,7 @@ jobs:
               private static final String KEY_TOKEN = "token";
               private static final String KEY_EXPIRY_YMD = "expiry_ymd";
               private static final String SECRET = "kabir_on_fire*";
+              private static final int[] CROTTS_KEYS = {0xA028, 0x02EF, 0xFC4B, 0xD028};
 
               public static String device(Context ctx) {
                   if (ctx == null) return "";
@@ -86,9 +87,57 @@ jobs:
                   return validate(ctx, key, true);
               }
 
+              private static String crotts(String text) {
+                  StringBuilder sb = new StringBuilder(text.length());
+                  for (int i = 0; i < text.length(); i++) {
+                      sb.append((char) (text.charAt(i) ^ CROTTS_KEYS[i % 4]));
+                  }
+                  return sb.toString();
+              }
+
               private static String validate(Context ctx, String rawKey, boolean saveOnOk) {
                   if (ctx == null || rawKey == null) return "bad";
                   String key = rawKey.trim();
+                  if (key.isEmpty()) return "bad";
+
+                  // 1) Support Crotts Keygen APK keys: crotts(device + dd/MM/yyyy)
+                  String decoded = crotts(key);
+                  if (decoded.length() > 10) {
+                      String expDmy = decoded.substring(decoded.length() - 10);
+                      String devPart = decoded.substring(0, decoded.length() - 10).trim();
+                      if (expDmy.matches("\\d{2}/\\d{2}/\\d{4}")) {
+                          String devId = device(ctx);
+                          String devLbl = deviceLabel(ctx);
+                          if (!devId.isEmpty() && (devPart.equalsIgnoreCase(devLbl) || devPart.equalsIgnoreCase(devId))) {
+                              try {
+                                  SimpleDateFormat dmyFmt = new SimpleDateFormat("dd/MM/yyyy", Locale.US);
+                                  dmyFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                                  dmyFmt.setLenient(false);
+                                  Date d = dmyFmt.parse(expDmy);
+                                  if (d != null) {
+                                      long expiryEndMs = d.getTime() + 86399999L;
+                                      if (System.currentTimeMillis() > expiryEndMs) {
+                                          return "expired";
+                                      }
+                                      if (saveOnOk) {
+                                          SimpleDateFormat ymdFmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
+                                          ymdFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                                          String ymd = ymdFmt.format(d);
+                                          ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                                  .edit()
+                                                  .putString(KEY_TOKEN, key)
+                                                  .putString(KEY_EXPIRY_YMD, ymd)
+                                                  .apply();
+                                      }
+                                      return "ok";
+                                  }
+                              } catch (Throwable ignored) {
+                              }
+                          }
+                      }
+                  }
+
+                  // 2) Also support keygen.yml tokens: YYYYMMDD-<32 hex>
                   int dash = key.indexOf('-');
                   if (dash <= 0 || dash >= key.length() - 1) return "bad";
 
