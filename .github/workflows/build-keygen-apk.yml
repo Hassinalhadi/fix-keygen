@@ -25,8 +25,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.keygen"
-              android:versionCode="3"
-              android:versionName="1.2">
+              android:versionCode="4"
+              android:versionName="1.3">
               <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
               <application
                   android:label="Crotts Keygen"
@@ -56,6 +56,7 @@ jobs:
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
           import android.os.Bundle;
           import android.text.InputType;
           import android.text.TextUtils;
@@ -91,6 +92,7 @@ jobs:
               private EditText expiryInput;
               private EditText resultInput;
               private LinearLayout resultCard;
+              private TextView diagOutput;
               private LinearLayout historyContainer;
               private TextView historyCountLabel;
               private String lastGeneratedKey = "";
@@ -132,6 +134,59 @@ jobs:
                       sb.append((char) (text.charAt(i) ^ keys[i % 4]));
                   }
                   return sb.toString();
+              }
+
+              private String runDiagnostics(String device, String key) {
+                  StringBuilder sb = new StringBuilder();
+                  int[] keys = useGps2 ? GPS2_KEYS : CROTTS_KEYS;
+                  sb.append("Mode: ").append(useGps2 ? "GPS2 (gps2.apk)" : "GPS1 (Crotts)").append("\n");
+                  sb.append("Android API: ").append(Build.VERSION.SDK_INT)
+                          .append(" | Model: ").append(Build.MODEL).append("\n");
+                  sb.append("Device Locale: ").append(Locale.getDefault().toLanguageTag()).append("\n");
+                  sb.append("Device ID len: ").append(device.length()).append("\n");
+                  sb.append("Key len: ").append(key.length()).append("\n");
+
+                  // 1. Round-trip decode
+                  String decoded = encodeWithKeys(key, keys);
+                  String expStr = decoded.replace(device, "");
+                  boolean strippedOk = !expStr.equals(decoded) && expStr.length() == 10;
+                  sb.append("Strip Device ID: ").append(strippedOk ? "OK" : "FAILED")
+                          .append(" (left len=").append(expStr.length())
+                          .append(", val='").append(expStr).append("')\n");
+
+                  // 2. Test SimpleDateFormat with Device Default Locale (same as gps2.apk)
+                  try {
+                      Date dDef = new SimpleDateFormat("dd/MM/yyyy").parse(expStr);
+                      boolean expired = (dDef != null && new Date().after(dDef));
+                      sb.append("SDF(Default Locale): OK -> ")
+                              .append(expired ? "EXPIRED" : "VALID").append("\n");
+                  } catch (Throwable t) {
+                      sb.append("SDF(Default Locale): FAIL -> ")
+                              .append(t.getClass().getSimpleName()).append(": ")
+                              .append(t.getMessage()).append("\n");
+                  }
+
+                  // 3. Test SimpleDateFormat with Locale.US
+                  try {
+                      Date dUs = new SimpleDateFormat("dd/MM/yyyy", Locale.US).parse(expStr);
+                      sb.append("SDF(Locale.US): ").append(dUs != null ? "OK" : "NULL").append("\n");
+                  } catch (Throwable t) {
+                      sb.append("SDF(Locale.US): FAIL -> ")
+                              .append(t.getClass().getSimpleName()).append(": ")
+                              .append(t.getMessage()).append("\n");
+                  }
+
+                  // 4. Check clipboard round-trip
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                      CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                      String clipStr = clip == null ? "" : clip.toString();
+                      sb.append("Clipboard match: ")
+                              .append(key.equals(clipStr) ? "EXACT" : "MISMATCH (clip len=" + clipStr.length() + ")")
+                              .append("\n");
+                  }
+
+                  return sb.toString().trim();
               }
 
               private void styleButton(Button btn, String bgHex, String textHex, int heightDp, int textSp) {
@@ -185,7 +240,7 @@ jobs:
                   header.addView(title);
 
                   TextView subtitle = new TextView(this);
-                  subtitle.setText("GPS License Key Generator & History");
+                  subtitle.setText("GPS License Key Generator & Diagnostics");
                   subtitle.setTextColor(Color.parseColor("#94A3B8"));
                   subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                   subtitle.setPadding(0, dp(2), 0, 0);
@@ -330,7 +385,7 @@ jobs:
 
                   root.addView(inputCard);
 
-                  // Result Card
+                  // Result Card + Diagnostics
                   resultCard = new LinearLayout(this);
                   resultCard.setOrientation(LinearLayout.VERTICAL);
                   resultCard.setBackground(makeCardBg("#0F291E", "#10B981", 16));
@@ -357,13 +412,38 @@ jobs:
                   resultInput.setTextIsSelectable(true);
                   resultCard.addView(resultInput);
 
+                  LinearLayout resBtnRow = new LinearLayout(this);
+                  resBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams resBtnRowParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  resBtnRowParams.topMargin = dp(10);
+
                   Button copyBtn = new Button(this);
                   copyBtn.setText("Copy Key");
                   styleButton(copyBtn, "#10B981", "#06281E", 44, 14);
-                  LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  resBtnRow.addView(copyBtn, copyParams);
+
+                  Button diagBtn = new Button(this);
+                  diagBtn.setText("Diagnose");
+                  styleButton(diagBtn, "#1E3A8A", "#BFDBFE", 44, 14);
+                  LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  diagParams.leftMargin = dp(8);
+                  resBtnRow.addView(diagBtn, diagParams);
+
+                  resultCard.addView(resBtnRow, resBtnRowParams);
+
+                  diagOutput = new TextView(this);
+                  diagOutput.setTextColor(Color.parseColor("#FDE68A"));
+                  diagOutput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                  diagOutput.setTypeface(Typeface.MONOSPACE);
+                  diagOutput.setBackground(makeCardBg("#0B1120", "#334155", 8));
+                  diagOutput.setPadding(dp(10), dp(8), dp(10), dp(8));
+                  diagOutput.setTextIsSelectable(true);
+                  LinearLayout.LayoutParams diagOutParams = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  copyParams.topMargin = dp(10);
-                  resultCard.addView(copyBtn, copyParams);
+                  diagOutParams.topMargin = dp(10);
+                  resultCard.addView(diagOutput, diagOutParams);
 
                   root.addView(resultCard, resCardParams);
 
@@ -463,6 +543,8 @@ jobs:
                           lastGeneratedKey = key;
                           resultInput.setText(key);
                           resultCard.setVisibility(View.VISIBLE);
+                          copyText(key);
+                          diagOutput.setText(runDiagnostics(device, key));
                           saveToHistory(device, expiry, key);
                           renderHistory();
                       }
@@ -475,6 +557,19 @@ jobs:
                                   ? lastGeneratedKey
                                   : resultInput.getText().toString();
                           copyText(toCopy);
+                          String device = sanitizeInput(deviceInput.getText().toString());
+                          diagOutput.setText(runDiagnostics(device, toCopy));
+                      }
+                  });
+
+                  diagBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          String device = sanitizeInput(deviceInput.getText().toString());
+                          String key = !TextUtils.isEmpty(lastGeneratedKey)
+                                  ? lastGeneratedKey
+                                  : resultInput.getText().toString();
+                          diagOutput.setText(runDiagnostics(device, key));
                       }
                   });
 
