@@ -338,7 +338,7 @@ jobs:
             build/lock_java/noxid/fox/sckit/MAIN_SAVE.java \
             build/lock_java/noxid/fox/sckit/Lock.java
 
-          "$BUILD_TOOLS/d8" --min-api 21 --output build/lock_dex \
+          "$BUILD_TOOLS/d8" --min-api 21 --lib "$ANDROID_JAR" --output build/lock_dex \
             build/lock_classes/noxid/fox/sckit/Lock*.class
 
           curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
