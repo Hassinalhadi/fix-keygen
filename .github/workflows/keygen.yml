@@ -3,12 +3,20 @@ name: KabirGPS License Keygen
 on:
   workflow_dispatch:
     inputs:
+      target_app:
+        description: "Target APK (gps2 = gps2.apk, gps1 = gps1.apk)"
+        required: true
+        default: "gps2"
+        type: choice
+        options:
+          - gps2
+          - gps1
       device_id:
-        description: "Device ID (paste full COPY ID text, e.g. INFINIX X6870 - F337BCBBA630C82E, or raw ID)"
+        description: "Device ID (paste exact text from COPY ID button)"
         required: true
         type: string
       expiry_ymd:
-        description: "Expiry date (YYYYMMDD), e.g. 20261231 (leave empty to use days)"
+        description: "Expiry date (YYYYMMDD or dd/MM/yyyy, leave empty to use days)"
         required: false
         default: ""
         type: string
@@ -33,8 +41,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate compatible token & update licenses.yml
+      - name: Generate compatible license key & update licenses.yml
         env:
+          INPUT_TARGET_APP: ${{ github.event.inputs.target_app }}
           INPUT_DEVICE_ID: ${{ github.event.inputs.device_id }}
           INPUT_EXPIRY_YMD: ${{ github.event.inputs.expiry_ymd }}
           INPUT_DAYS: ${{ github.event.inputs.days }}
@@ -47,46 +56,67 @@ jobs:
           import os
           import re
 
-          SECRET = b"kabir_on_fire*"
+          GPS1_SECRET = b"kabir_on_fire*"
+          GPS2_XOR_KEYS = (0x1934, 0x1872, 0x1755, 0x1991)
 
+          target_app = (os.environ.get("INPUT_TARGET_APP") or "gps2").strip().lower()
           raw_input = os.environ["INPUT_DEVICE_ID"].strip()
           if not raw_input:
               raise SystemExit("Error: device_id is required.")
 
-          # COPY ID outputs "<DEVICE_MODEL> - <ANDROID_ID>", while TokenValidator validates only <ANDROID_ID>
-          if " - " in raw_input:
-              device_id = raw_input.rsplit(" - ", 1)[-1].strip().upper()
-          else:
-              device_id = raw_input.upper()
-
-          expiry_ymd = os.environ["INPUT_EXPIRY_YMD"].strip()
-          if not expiry_ymd:
+          expiry_raw = os.environ.get("INPUT_EXPIRY_YMD", "").strip()
+          if not expiry_raw:
               days = int(os.environ.get("INPUT_DAYS", "30").strip() or "30")
               target_date = datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=days)
-              expiry_ymd = target_date.strftime("%Y%m%d")
-          elif not re.fullmatch(r"\d{8}", expiry_ymd):
-              raise SystemExit("Error: expiry_ymd must be 8 digits in YYYYMMDD format.")
+          elif re.fullmatch(r"\d{8}", expiry_raw):
+              target_date = datetime.datetime.strptime(expiry_raw, "%Y%m%d").date()
+          elif re.fullmatch(r"\d{2}/\d{2}/\d{4}", expiry_raw):
+              target_date = datetime.datetime.strptime(expiry_raw, "%d/%m/%Y").date()
+          else:
+              raise SystemExit("Error: expiry_ymd must be YYYYMMDD or dd/MM/yyyy.")
 
-          payload = f"{device_id}|{expiry_ymd}".encode("utf-8")
-          sig = hmac.new(SECRET, payload, hashlib.sha256).hexdigest()[:32].lower()
-          token = f"{expiry_ymd}-{sig}"
+          expiry_ymd = target_date.strftime("%Y%m%d")
+          expiry_dmy = target_date.strftime("%d/%m/%Y")
+
+          if target_app == "gps2":
+              # gps2.apk (noxid.fox.sckit.Lock) decrypts with GPS2_XOR_KEYS and runs .replace(deviceId, "")
+              # before parsing dd/MM/yyyy, so device_id must remain exact as copied from COPY ID.
+              device_id = raw_input
+              plaintext = f"{device_id}{expiry_dmy}"
+              token = "".join(chr(ord(ch) ^ GPS2_XOR_KEYS[i % 4]) for i, ch in enumerate(plaintext))
+          elif target_app == "gps1":
+              # gps1.apk TokenValidator validates only uppercase <ANDROID_ID>
+              if " - " in raw_input:
+                  device_id = raw_input.rsplit(" - ", 1)[-1].strip().upper()
+              else:
+                  device_id = raw_input.upper()
+              payload = f"{device_id}|{expiry_ymd}".encode("utf-8")
+              sig = hmac.new(GPS1_SECRET, payload, hashlib.sha256).hexdigest()[:32].lower()
+              token = f"{expiry_ymd}-{sig}"
+          else:
+              raise SystemExit(f"Error: unsupported target_app '{target_app}'.")
 
           print("=========================================")
+          print(f"Target App: {target_app}")
           print(f"Raw Input : {raw_input}")
           print(f"Device ID : {device_id}")
-          print(f"Expiry    : {expiry_ymd} (23:59:59 UTC)")
+          print(f"Expiry    : {expiry_dmy} ({expiry_ymd})")
           print(f"Token     : {token}")
           print("=========================================")
 
           # Append record to licenses.yml
           label = os.environ.get("INPUT_LABEL", "").strip().replace('"', '\\"')
           raw_escaped = raw_input.replace('"', '\\"')
+          dev_escaped = device_id.replace('"', '\\"')
+          tok_escaped = token.replace('"', '\\"')
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
           entry = (
-              f"- device_id: \"{device_id}\"\n"
+              f"- target_app: \"{target_app}\"\n"
+              f"  device_id: \"{dev_escaped}\"\n"
               f"  raw_input: \"{raw_escaped}\"\n"
               f"  expiry_ymd: \"{expiry_ymd}\"\n"
-              f"  token: \"{token}\"\n"
+              f"  expiry_dmy: \"{expiry_dmy}\"\n"
+              f"  token: \"{tok_escaped}\"\n"
               f"  label: \"{label}\"\n"
               f"  issued_at_utc: \"{now_iso}\"\n"
           )
@@ -102,10 +132,10 @@ jobs:
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as s:
-                  s.write("### Generated KabirGPS License\n")
+                  s.write(f"### Generated License ({target_app})\n")
                   s.write(f"- **Device ID:** `{device_id}`\n")
-                  s.write(f"- **Expiry:** `{expiry_ymd}`\n")
-                  s.write(f"- **Token:** `{token}`\n")
+                  s.write(f"- **Expiry:** `{expiry_dmy}` (`{expiry_ymd}`)\n")
+                  s.write(f"- **Key / Token:** `{token}`\n")
           EOF
 
       - name: Commit licenses.yml
@@ -113,5 +143,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add licenses.yml
-          git diff --cached --quiet || git commit -m "Issue license for ${{ github.event.inputs.device_id }}"
+          git diff --cached --quiet || git commit -m "Issue ${{ github.event.inputs.target_app }} license for ${{ github.event.inputs.device_id }}"
           git push
