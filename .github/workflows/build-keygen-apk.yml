@@ -25,8 +25,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.keygen"
-              android:versionCode="2"
-              android:versionName="1.1">
+              android:versionCode="3"
+              android:versionName="1.2">
               <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
               <application
                   android:label="Crotts Keygen"
@@ -93,6 +93,7 @@ jobs:
               private LinearLayout resultCard;
               private LinearLayout historyContainer;
               private TextView historyCountLabel;
+              private String lastGeneratedKey = "";
 
               private int dp(int value) {
                   return (int) TypedValue.applyDimension(
@@ -114,6 +115,15 @@ jobs:
                   gd.setColor(Color.parseColor(fillHex));
                   gd.setCornerRadius(dp(radiusDp));
                   return gd;
+              }
+
+              private static String sanitizeInput(String text) {
+                  if (text == null) return "";
+                  return text
+                          .replace("\r", "")
+                          .replace("\n", "")
+                          .replaceAll("[\\u200B-\\u200F\\u202A-\\u202E\\uFEFF]", "")
+                          .trim();
               }
 
               private static String encodeWithKeys(String text, int[] keys) {
@@ -189,7 +199,7 @@ jobs:
                   inputCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
                   TextView devLabel = new TextView(this);
-                  devLabel.setText("Device ID (MODEL - SERIAL)");
+                  devLabel.setText("Device ID (Paste exact text from COPY ID)");
                   devLabel.setTextColor(Color.parseColor("#CBD5E1"));
                   devLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                   devLabel.setTypeface(Typeface.DEFAULT_BOLD);
@@ -200,8 +210,9 @@ jobs:
                   devRow.setOrientation(LinearLayout.HORIZONTAL);
                   devRow.setGravity(Gravity.CENTER_VERTICAL);
 
-                  deviceInput = makeStyledInput("Infinix X6870 - f337bcbba630c82e");
+                  deviceInput = makeStyledInput("Paste Device ID here");
                   deviceInput.setSingleLine(true);
+                  deviceInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                   LinearLayout.LayoutParams devEtParams = new LinearLayout.LayoutParams(
                           0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                   devRow.addView(deviceInput, devEtParams);
@@ -230,6 +241,7 @@ jobs:
                   expiryInput = makeStyledInput("dd/MM/yyyy");
                   expiryInput.setText("31/12/2026");
                   expiryInput.setSingleLine(true);
+                  expiryInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                   LinearLayout.LayoutParams expEtParams = new LinearLayout.LayoutParams(
                           0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                   expRow.addView(expiryInput, expEtParams);
@@ -338,7 +350,9 @@ jobs:
 
                   resultInput = makeStyledInput("");
                   resultInput.setTextColor(Color.parseColor("#A7F3D0"));
-                  resultInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                  resultInput.setInputType(InputType.TYPE_CLASS_TEXT
+                          | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                          | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                   resultInput.setKeyListener(null);
                   resultInput.setTextIsSelectable(true);
                   resultCard.addView(resultInput);
@@ -389,7 +403,7 @@ jobs:
                           if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
                               CharSequence text = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
                               if (text != null) {
-                                  deviceInput.setText(text.toString().trim());
+                                  deviceInput.setText(sanitizeInput(text.toString()));
                               }
                           }
                       }
@@ -431,8 +445,8 @@ jobs:
                   genBtn.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
-                          String device = deviceInput.getText().toString().trim();
-                          String expiry = expiryInput.getText().toString().trim();
+                          String device = sanitizeInput(deviceInput.getText().toString());
+                          String expiry = sanitizeInput(expiryInput.getText().toString());
                           if (device.isEmpty()) {
                               Toast.makeText(MainActivity.this, "Enter Device ID first", Toast.LENGTH_SHORT).show();
                               return;
@@ -446,6 +460,7 @@ jobs:
                               return;
                           }
                           String key = encodeWithKeys(device + expiry, useGps2 ? GPS2_KEYS : CROTTS_KEYS);
+                          lastGeneratedKey = key;
                           resultInput.setText(key);
                           resultCard.setVisibility(View.VISIBLE);
                           saveToHistory(device, expiry, key);
@@ -456,7 +471,10 @@ jobs:
                   copyBtn.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
-                          copyText(resultInput.getText().toString());
+                          String toCopy = !TextUtils.isEmpty(lastGeneratedKey)
+                                  ? lastGeneratedKey
+                                  : resultInput.getText().toString();
+                          copyText(toCopy);
                       }
                   });
 
