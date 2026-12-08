@@ -81,7 +81,9 @@ jobs:
           import java.util.Locale;
 
           public class MainActivity extends Activity {
+              private static final int[] GPS2_KEYS = {0x1934, 0x1872, 0x1755, 0x1991};
               private static final int[] CROTTS_KEYS = {0xA028, 0x02EF, 0xFC4B, 0xD028};
+              private boolean useGps2 = true;
               private static final String PREFS_NAME = "crotts_keygen_prefs";
               private static final String KEY_HISTORY = "key_history_json";
 
@@ -114,10 +116,10 @@ jobs:
                   return gd;
               }
 
-              private static String crotts(String text) {
+              private static String encodeWithKeys(String text, int[] keys) {
                   StringBuilder sb = new StringBuilder(text.length());
                   for (int i = 0; i < text.length(); i++) {
-                      sb.append((char) (text.charAt(i) ^ CROTTS_KEYS[i % 4]));
+                      sb.append((char) (text.charAt(i) ^ keys[i % 4]));
                   }
                   return sb.toString();
               }
@@ -269,6 +271,43 @@ jobs:
                   presetRow.addView(p1yBtn, pParams3);
                   inputCard.addView(presetRow, presetRowParams);
 
+                  LinearLayout modeRow = new LinearLayout(this);
+                  modeRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams modeRowParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  modeRowParams.topMargin = dp(12);
+
+                  final Button modeGps2Btn = new Button(this);
+                  modeGps2Btn.setText("GPS2 (gps2.apk)");
+                  styleButton(modeGps2Btn, "#10B981", "#06281E", 38, 12);
+                  LinearLayout.LayoutParams mParams1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  modeRow.addView(modeGps2Btn, mParams1);
+
+                  final Button modeGps1Btn = new Button(this);
+                  modeGps1Btn.setText("GPS1 (Crotts)");
+                  styleButton(modeGps1Btn, "#0F172A", "#94A3B8", 38, 12);
+                  LinearLayout.LayoutParams mParams2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  mParams2.leftMargin = dp(8);
+                  modeRow.addView(modeGps1Btn, mParams2);
+                  inputCard.addView(modeRow, modeRowParams);
+
+                  modeGps2Btn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          useGps2 = true;
+                          styleButton(modeGps2Btn, "#10B981", "#06281E", 38, 12);
+                          styleButton(modeGps1Btn, "#0F172A", "#94A3B8", 38, 12);
+                      }
+                  });
+                  modeGps1Btn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          useGps2 = false;
+                          styleButton(modeGps1Btn, "#10B981", "#06281E", 38, 12);
+                          styleButton(modeGps2Btn, "#0F172A", "#94A3B8", 38, 12);
+                      }
+                  });
+
                   Button genBtn = new Button(this);
                   genBtn.setText("Generate Key");
                   styleButton(genBtn, "#2563EB", "#FFFFFF", 48, 15);
@@ -406,7 +445,7 @@ jobs:
                               Toast.makeText(MainActivity.this, "Invalid date format (dd/MM/yyyy)", Toast.LENGTH_SHORT).show();
                               return;
                           }
-                          String key = crotts(device + expiry);
+                          String key = encodeWithKeys(device + expiry, useGps2 ? GPS2_KEYS : CROTTS_KEYS);
                           resultInput.setText(key);
                           resultCard.setVisibility(View.VISIBLE);
                           saveToHistory(device, expiry, key);
