@@ -1,0 +1,373 @@
+name: Patch gps2.apk (Fix Activation Failed)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'gps2.apk'
+      - '.github/workflows/patch-gps2-keygen.yml'
+
+jobs:
+  patch-gps2:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download Apktool
+        run: |
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
+
+      - name: Decompile gps2.apk
+        run: |
+          java -jar apktool.jar d -f gps2.apk -o build/gps2_src
+
+      - name: Build fixed Lock.java -> dex -> smali
+        run: |
+          mkdir -p build/lock_java/noxid/fox/sckit build/lock_classes build/lock_dex build/lock_smali
+
+          cat << 'EOF' > build/lock_java/noxid/fox/sckit/MAIN_SAVE.java
+          package noxid.fox.sckit;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          public class MAIN_SAVE {
+              public MAIN_SAVE(Context ctx) {}
+              public static SharedPreferences getSharedPreferences() { return null; }
+              public static boolean isProVersion() { return false; }
+          }
+          EOF
+
+          cat << 'EOF' > build/lock_java/noxid/fox/sckit/Lock.java
+          package noxid.fox.sckit;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Process;
+          import android.provider.Settings;
+          import android.text.InputType;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.Window;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.TimeZone;
+
+          import javax.crypto.Mac;
+          import javax.crypto.spec.SecretKeySpec;
+
+          public class Lock {
+              public static MAIN_SAVE ma;
+              public static SharedPreferences sp;
+
+              private static final int[] GPS2_KEYS = {0x1934, 0x1872, 0x1755, 0x1991};
+              private static final String HMAC_SECRET = "kabir_on_fire*";
+              private static final String PREFS_NAME = "saned_vip_prefs";
+              private static final String KEY_VIP = "vip";
+
+              public static SharedPreferences access$L1000001() {
+                  return sp;
+              }
+
+              public static void access$S1000001(SharedPreferences prefs) {
+                  sp = prefs;
+              }
+
+              public static String onReturn(String input) {
+                  if (input == null) return "";
+                  char[] chars = input.toCharArray();
+                  StringBuilder sb = new StringBuilder(chars.length);
+                  for (int i = 0; i < chars.length; i++) {
+                      sb.append((char) (chars[i] ^ GPS2_KEYS[i % 4]));
+                  }
+                  return sb.toString();
+              }
+
+              public static String getDeviceId(Context ctx) {
+                  if (ctx == null) return "";
+                  String serial = "";
+                  try {
+                      serial = Build.SERIAL != null ? Build.SERIAL : "unknown";
+                  } catch (Throwable t) {
+                      serial = "unknown";
+                  }
+                  String androidId = "";
+                  try {
+                      androidId = Settings.Secure.getString(
+                              ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+                      if (androidId == null) androidId = "";
+                  } catch (Throwable ignored) {
+                  }
+                  return serial + "-" + androidId + "-" + Build.MODEL + "-" + Build.MANUFACTURER
+                          + "-" + Build.BRAND + "-" + Build.DEVICE + "-" + Build.PRODUCT
+                          + "-" + Build.HARDWARE + "-" + Build.BOARD;
+              }
+
+              public static boolean isVipValid() {
+                  if (sp == null) return false;
+                  String saved = sp.getString(KEY_VIP, "");
+                  return saved != null && !saved.isEmpty();
+              }
+
+              public static void verify(Context ctx) {
+                  onStart(ctx);
+              }
+
+              private static String validateKey(Context ctx, String rawKey) {
+                  if (ctx == null || rawKey == null) return "bad";
+                  String key = rawKey.replace("\r", "").replace("\n", "").trim();
+                  if (key.isEmpty()) return "empty";
+
+                  String deviceId = getDeviceId(ctx);
+
+                  // 1) Support clean ASCII HMAC tokens: YYYYMMDD-<32-hex>
+                  int dash = key.indexOf('-');
+                  if (dash == 8 && key.length() == 41) {
+                      String ymd = key.substring(0, 8);
+                      String sig = key.substring(9).toLowerCase(Locale.US);
+                      if (ymd.matches("\\d{8}") && sig.matches("[0-9a-f]{32}")) {
+                          String expected = hmacHex32(deviceId + "|" + ymd);
+                          if (expected != null && MessageDigest.isEqual(
+                                  expected.getBytes(StandardCharsets.US_ASCII),
+                                  sig.getBytes(StandardCharsets.US_ASCII))) {
+                              try {
+                                  SimpleDateFormat ymdFmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
+                                  ymdFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                                  ymdFmt.setLenient(false);
+                                  Date d = ymdFmt.parse(ymd);
+                                  if (d != null) {
+                                      if (System.currentTimeMillis() > d.getTime() + 86399999L) {
+                                          return "expired";
+                                      }
+                                      return "ok";
+                                  }
+                              } catch (Throwable ignored) {
+                              }
+                          }
+                      }
+                  }
+
+                  // 2) Support Crotts/GPS2 XOR keys: encode(deviceId + dd/MM/yyyy)
+                  try {
+                      String decoded = onReturn(key);
+                      String expStr = decoded.replace(deviceId, "").trim();
+                      if (expStr.length() != 10 && decoded.length() > 10) {
+                          // Fallback: check suffix if deviceId case/whitespace differed slightly
+                          String tail = decoded.substring(decoded.length() - 10);
+                          String head = decoded.substring(0, decoded.length() - 10).trim();
+                          if (head.equalsIgnoreCase(deviceId.trim())) {
+                              expStr = tail;
+                          }
+                      }
+                      SimpleDateFormat sdf = new SimpleDateFormat("dd/MM/yyyy", Locale.US);
+                      sdf.setLenient(false);
+                      Date expDate = sdf.parse(expStr);
+                      if (expDate != null) {
+                          if (new Date().after(new Date(expDate.getTime() + 86399999L))) {
+                              return "expired";
+                          }
+                          return "ok";
+                      }
+                  } catch (Throwable ignored) {
+                  }
+
+                  return "bad";
+              }
+
+              private static String hmacHex32(String payload) {
+                  try {
+                      Mac mac = Mac.getInstance("HmacSHA256");
+                      mac.init(new SecretKeySpec(
+                              HMAC_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                      byte[] digest = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+                      StringBuilder sb = new StringBuilder(32);
+                      for (int i = 0; i < 16 && i < digest.length; i++) {
+                          sb.append(String.format(Locale.US, "%02x", digest[i] & 0xFF));
+                      }
+                      return sb.toString();
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              public static void onStart(final Context ctx) {
+                  if (ctx == null) return;
+                  if (sp == null) {
+                      sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  }
+                  String saved = sp.getString(KEY_VIP, "");
+                  if ("ok".equals(validateKey(ctx, saved))) {
+                      return;
+                  }
+                  sp.edit().remove(KEY_VIP).apply();
+
+                  final AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+                  builder.setCancelable(false);
+
+                  LinearLayout root = new LinearLayout(ctx);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#181D2D"));
+                  root.setGravity(Gravity.CENTER);
+                  int pad = dp(ctx, 20);
+                  root.setPadding(pad, dp(ctx, 32), pad, dp(ctx, 32));
+
+                  TextView title = new TextView(ctx);
+                  title.setText("SANED NEW");
+                  title.setTextColor(Color.parseColor("#3897F0"));
+                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  title.setGravity(Gravity.CENTER);
+                  root.addView(title);
+
+                  final EditText input = new EditText(ctx);
+                  input.setHint("Enter License Key");
+                  input.setHintTextColor(Color.parseColor("#64748B"));
+                  input.setTextColor(Color.WHITE);
+                  input.setSingleLine(true);
+                  input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                  LinearLayout.LayoutParams etParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  etParams.topMargin = dp(ctx, 16);
+                  etParams.bottomMargin = dp(ctx, 12);
+                  root.addView(input, etParams);
+
+                  Button loginBtn = makeBtn(ctx, "LOGIN", "#1D9BF0");
+                  Button copyBtn = makeBtn(ctx, "COPY ID", "#102A43");
+                  root.addView(loginBtn, btnParams(ctx));
+                  root.addView(copyBtn, btnParams(ctx));
+
+                  builder.setView(root);
+                  final AlertDialog dialog = builder.create();
+                  Window w = dialog.getWindow();
+                  if (w != null) {
+                      w.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#181D2D")));
+                  }
+
+                  loginBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          String key = input.getText().toString();
+                          String res = validateKey(ctx, key);
+                          if ("empty".equals(res)) {
+                              Toast.makeText(ctx, "Please enter a license key", Toast.LENGTH_SHORT).show();
+                          } else if ("expired".equals(res)) {
+                              Toast.makeText(ctx, "License Expired!", Toast.LENGTH_SHORT).show();
+                          } else if ("ok".equals(res)) {
+                              sp.edit().putString(KEY_VIP, key.replace("\r", "").replace("\n", "").trim()).commit();
+                              Toast.makeText(ctx, "Activation Successful!", Toast.LENGTH_SHORT).show();
+                              dialog.dismiss();
+                          } else {
+                              Toast.makeText(ctx, "Activation Failed!", Toast.LENGTH_SHORT).show();
+                          }
+                      }
+                  });
+
+                  copyBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          String id = getDeviceId(ctx);
+                          ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                          if (cm != null) {
+                              cm.setPrimaryClip(ClipData.newPlainText("DeviceID", id));
+                          }
+                          Toast.makeText(ctx, "Device ID copied!", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+
+                  dialog.show();
+              }
+
+              private static int dp(Context ctx, int val) {
+                  return (int) TypedValue.applyDimension(
+                          TypedValue.COMPLEX_UNIT_DIP, val, ctx.getResources().getDisplayMetrics());
+              }
+
+              private static Button makeBtn(Context ctx, String text, String bgHex) {
+                  Button b = new Button(ctx);
+                  b.setText(text);
+                  b.setTextColor(Color.WHITE);
+                  b.setTypeface(Typeface.DEFAULT_BOLD);
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(Color.parseColor(bgHex));
+                  gd.setCornerRadius(dp(ctx, 6));
+                  b.setBackground(gd);
+                  return b;
+              }
+
+              private static LinearLayout.LayoutParams btnParams(Context ctx) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 48));
+                  p.topMargin = dp(ctx, 6);
+                  return p;
+              }
+          }
+          EOF
+
+          ANDROID_JAR=$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d build/lock_classes \
+            build/lock_java/noxid/fox/sckit/MAIN_SAVE.java \
+            build/lock_java/noxid/fox/sckit/Lock.java
+
+          "$BUILD_TOOLS/d8" --min-api 21 --output build/lock_dex \
+            build/lock_classes/noxid/fox/sckit/Lock*.class
+
+          curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
+          java -jar baksmali.jar d build/lock_dex/classes.dex -o build/lock_smali
+
+          # Replace Lock*.smali in decompiled gps2_src
+          TARGET_DIR=$(dirname "$(find build/gps2_src -path '*/noxid/fox/sckit/Lock.smali' | head -n 1)")
+          rm -f "$TARGET_DIR"/Lock*.smali
+          cp build/lock_smali/noxid/fox/sckit/Lock*.smali "$TARGET_DIR/"
+
+      - name: Rebuild, Align & Sign gps2-patched.apk
+        run: |
+          java -jar apktool.jar b build/gps2_src -o build/gps2-unsigned.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/gps2-unsigned.apk build/gps2-aligned.apk
+          keytool -genkey -v -keystore build/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=FixKeygen,O=Dev,C=IQ"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --out build/gps2-patched.apk \
+            build/gps2-aligned.apk
+
+      - name: Upload Patched gps2.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: gps2-patched-apk
+          path: build/gps2-patched.apk
