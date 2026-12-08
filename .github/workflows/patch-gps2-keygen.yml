@@ -21,13 +21,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download Apktool
+      - name: Download smali and baksmali
         run: |
-          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
+          curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
+          curl -fsSL -o smali.jar https://bitbucket.org/JesusFreke/smali/downloads/smali-2.5.2.jar
 
-      - name: Decompile gps2.apk
+      - name: Extract and disassemble classes3.dex only
         run: |
-          java -jar apktool.jar d -f gps2.apk -o build/gps2_src
+          mkdir -p build/dex_smali
+          unzip -j -o gps2.apk classes3.dex -d build
+          java -jar baksmali.jar d build/classes3.dex -o build/dex_smali
 
       - name: Build fixed Lock.java -> dex -> smali
         run: |
@@ -52,16 +55,14 @@ jobs:
           import android.content.ClipData;
           import android.content.ClipboardManager;
           import android.content.Context;
-          import android.content.DialogInterface;
-          import android.content.Intent;
           import android.content.SharedPreferences;
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.graphics.drawable.ColorDrawable;
           import android.graphics.drawable.GradientDrawable;
-          import android.net.Uri;
           import android.os.Build;
-          import android.os.Process;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.Settings;
           import android.text.InputType;
           import android.util.TypedValue;
@@ -113,17 +114,16 @@ jobs:
 
               public static String getDeviceId(Context ctx) {
                   if (ctx == null) return "";
-                  String serial = "";
+                  String serial = "unknown";
                   try {
-                      serial = Build.SERIAL != null ? Build.SERIAL : "unknown";
-                  } catch (Throwable t) {
-                      serial = "unknown";
+                      if (Build.SERIAL != null) serial = Build.SERIAL;
+                  } catch (Throwable ignored) {
                   }
                   String androidId = "";
                   try {
-                      androidId = Settings.Secure.getString(
+                      String id = Settings.Secure.getString(
                               ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
-                      if (androidId == null) androidId = "";
+                      if (id != null) androidId = id;
                   } catch (Throwable ignored) {
                   }
                   return serial + "-" + androidId + "-" + Build.MODEL + "-" + Build.MANUFACTURER
@@ -141,14 +141,22 @@ jobs:
                   onStart(ctx);
               }
 
+              private static String sanitize(String s) {
+                  if (s == null) return "";
+                  return s.replace("\r", "")
+                          .replace("\n", "")
+                          .replaceAll("[\\u200B-\\u200F\\u202A-\\u202E\\uFEFF]", "")
+                          .trim();
+              }
+
               private static String validateKey(Context ctx, String rawKey) {
                   if (ctx == null || rawKey == null) return "bad";
-                  String key = rawKey.replace("\r", "").replace("\n", "").trim();
+                  String key = sanitize(rawKey);
                   if (key.isEmpty()) return "empty";
 
                   String deviceId = getDeviceId(ctx);
 
-                  // 1) Support clean ASCII HMAC tokens: YYYYMMDD-<32-hex>
+                  // 1) Clean ASCII HMAC tokens: YYYYMMDD-<32-hex>
                   int dash = key.indexOf('-');
                   if (dash == 8 && key.length() == 41) {
                       String ymd = key.substring(0, 8);
@@ -175,12 +183,11 @@ jobs:
                       }
                   }
 
-                  // 2) Support Crotts/GPS2 XOR keys: encode(deviceId + dd/MM/yyyy)
+                  // 2) Legacy GPS2 XOR keys: encode(deviceId + dd/MM/yyyy)
                   try {
                       String decoded = onReturn(key);
                       String expStr = decoded.replace(deviceId, "").trim();
                       if (expStr.length() != 10 && decoded.length() > 10) {
-                          // Fallback: check suffix if deviceId case/whitespace differed slightly
                           String tail = decoded.substring(decoded.length() - 10);
                           String head = decoded.substring(0, decoded.length() - 10).trim();
                           if (head.equalsIgnoreCase(deviceId.trim())) {
@@ -229,7 +236,34 @@ jobs:
                   }
                   sp.edit().remove(KEY_VIP).apply();
 
-                  final AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+                  if (!(ctx instanceof Activity)) {
+                      return;
+                  }
+                  final Activity act = (Activity) ctx;
+                  if (act.isFinishing() || act.isDestroyed()) {
+                      return;
+                  }
+
+                  Runnable showTask = new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              if (act.isFinishing() || act.isDestroyed()) return;
+                              showDialog(act);
+                          } catch (Throwable ignored) {
+                          }
+                      }
+                  };
+
+                  if (Looper.myLooper() == Looper.getMainLooper()) {
+                      showTask.run();
+                  } else {
+                      new Handler(Looper.getMainLooper()).post(showTask);
+                  }
+              }
+
+              private static void showDialog(final Activity ctx) {
+                  AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
                   builder.setCancelable(false);
 
                   LinearLayout root = new LinearLayout(ctx);
@@ -281,7 +315,7 @@ jobs:
                           } else if ("expired".equals(res)) {
                               Toast.makeText(ctx, "License Expired!", Toast.LENGTH_SHORT).show();
                           } else if ("ok".equals(res)) {
-                              sp.edit().putString(KEY_VIP, key.replace("\r", "").replace("\n", "").trim()).commit();
+                              sp.edit().putString(KEY_VIP, sanitize(key)).commit();
                               Toast.makeText(ctx, "Activation Successful!", Toast.LENGTH_SHORT).show();
                               dialog.dismiss();
                           } else {
@@ -341,30 +375,50 @@ jobs:
           "$BUILD_TOOLS/d8" --min-api 21 --lib "$ANDROID_JAR" --output build/lock_dex \
             build/lock_classes/noxid/fox/sckit/Lock*.class
 
-          curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
           java -jar baksmali.jar d build/lock_dex/classes.dex -o build/lock_smali
 
-          # Replace Lock*.smali in decompiled gps2_src
-          TARGET_DIR=$(dirname "$(find build/gps2_src -path '*/noxid/fox/sckit/Lock.smali' | head -n 1)")
-          rm -f "$TARGET_DIR"/Lock*.smali
-          cp build/lock_smali/noxid/fox/sckit/Lock*.smali "$TARGET_DIR/"
+          rm -f build/dex_smali/noxid/fox/sckit/Lock*.smali
+          cp build/lock_smali/noxid/fox/sckit/Lock*.smali build/dex_smali/noxid/fox/sckit/
 
-      - name: Rebuild, Align & Sign gps2-patched.apk
+      - name: Reassemble classes3.dex & Repackage APK without touching resources or .so
         run: |
-          java -jar apktool.jar b build/gps2_src -o build/gps2-unsigned.apk
+          java -jar smali.jar a build/dex_smali -o build/classes3_new.dex
+          cp gps2.apk build/gps2-repacked.apk
+          zip -d build/gps2-repacked.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/MANIFEST.MF' classes3.dex || true
+          (cd build && mv classes3_new.dex classes3.dex && zip -9 gps2-repacked.apk classes3.dex)
+
+      - name: Align & Sign gps2-patched.apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/zipalign" -f -p 4 build/gps2-unsigned.apk build/gps2-aligned.apk
-          keytool -genkey -v -keystore build/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=FixKeygen,O=Dev,C=IQ"
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks build/debug.keystore \
-            --ks-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --key-pass pass:android \
-            --out build/gps2-patched.apk \
-            build/gps2-aligned.apk
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/gps2-repacked.apk build/gps2-aligned.apk
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > build/release.keystore
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/release.keystore \
+              --ks-pass "pass:$KEYSTORE_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out build/gps2-patched.apk \
+              build/gps2-aligned.apk
+          else
+            keytool -genkey -v -keystore build/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=FixKeygen,O=Dev,C=IQ"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks build/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out build/gps2-patched.apk \
+              build/gps2-aligned.apk
+          fi
 
       - name: Upload Patched gps2.apk
         uses: actions/upload-artifact@v4
