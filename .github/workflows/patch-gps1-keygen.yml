@@ -339,14 +339,31 @@ jobs:
                   f.write(patched_pin)
               print(f"Patched PinGate.ask in {pf}")
 
-          # 2c. Bypass ImportGuard.verifyApk(Context, Uri) so any APK/ZIP with cert+key can be imported
+          # 2c. Bypass ImportGuard.verifyApk(Context, Uri) accurately based on caller branch polarity
+          # In gps1.apk, Lp9.smali uses `if-eqz v0, :allow` after verifyApk(), so returning 0x1 ALWAYS
+          # triggers toastDenied() and blocks importing certificate.p7b / identity.pk8!
+          allow_val = "0x0"
+          for sf in glob.glob("build/gps_src/smali*/**/*.smali", recursive=True):
+              with open(sf, "r", encoding="utf-8", errors="ignore") as f:
+                  txt = f.read()
+              if "Lgo/gufran/gps/ImportGuard;->verifyApk(" in txt:
+                  m = re.search(
+                      r"Lgo/gufran/gps/ImportGuard;->verifyApk\([^\n]+\n\s*move-result\s+([vp]\d+)\s*\n\s*(if-eqz|if-nez)\s+\1,",
+                      txt,
+                  )
+                  if m:
+                      branch_op = m.group(2)
+                      allow_val = "0x0" if branch_op == "if-eqz" else "0x1"
+                      print(f"Detected caller {sf} uses {branch_op} -> setting verifyApk return to {allow_val}")
+                  break
+
           ig_files = glob.glob("build/gps_src/smali*/go/gufran/gps/ImportGuard.smali")
           for igf in ig_files:
               with open(igf, "r", encoding="utf-8") as f:
                   content = f.read()
               patched_ig, count = re.subn(
                   r"(\.method public static verifyApk\(Landroid/content/Context;Landroid/net/Uri;\)Z\n).*?(\.end method)",
-                  r"\1    .locals 1\n\n    const/4 v0, 0x1\n\n    return v0\n\2",
+                  rf"\1    .locals 1\n\n    const/4 v0, {allow_val}\n\n    return v0\n\2",
                   content,
                   flags=re.DOTALL,
               )
@@ -354,7 +371,18 @@ jobs:
                   sys.exit(f"ERROR: ImportGuard.verifyApk method not found in {igf}")
               with open(igf, "w", encoding="utf-8") as f:
                   f.write(patched_ig)
-              print(f"Patched ImportGuard.verifyApk in {igf}")
+              print(f"Patched ImportGuard.verifyApk (return {allow_val}) in {igf}")
+
+          # 2d. Align CertImport.smali directory from "certificates" to "iap2-soft-auth" so Lyx1 loads imported pairs
+          ci_files = glob.glob("build/gps_src/smali*/go/gufran/gps/CertImport.smali")
+          for cif in ci_files:
+              with open(cif, "r", encoding="utf-8") as f:
+                  ci_content = f.read()
+              if '"certificates"' in ci_content:
+                  ci_content = ci_content.replace('"certificates"', '"iap2-soft-auth"')
+                  with open(cif, "w", encoding="utf-8") as f:
+                      f.write(ci_content)
+                  print(f"Aligned CertImport target directory to iap2-soft-auth in {cif}")
 
           # 3. Add @JavascriptInterface getDeviceId() to MainActivity$Controls.smali
           controls_files = glob.glob("build/gps_src/smali*/go/gufran/gps/MainActivity$Controls.smali")
