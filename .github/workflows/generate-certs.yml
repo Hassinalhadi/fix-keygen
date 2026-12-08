@@ -18,15 +18,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate identity.pk8 and certificate.p7b
+      - name: Generate identity.pk8 and certificate.p7b (ECDSA P-256 DER)
         run: |
           TARGET="${{ github.event.inputs.target_dir }}"
-          mkdir -p "$TARGET"
-          openssl genrsa -out private_key.pem 2048
+          mkdir -p "$TARGET" build
+
+          # 1. Generate ECDSA P-256 private key and convert to unencrypted PKCS#8 DER
+          openssl ecparam -name prime256v1 -genkey -noout -out private_key.pem
           openssl pkcs8 -topk8 -inform PEM -outform DER -in private_key.pem -out "$TARGET/identity.pk8" -nocrypt
+
+          # 2. Generate X.509 certificate and wrap it in DER PKCS#7 (.p7b)
           openssl req -new -x509 -key private_key.pem -out certificate.crt -days 3650 -subj "/CN=FixKeygen/O=Dev/C=US"
-          openssl crl2pkcs7 -nocrl -certfile certificate.crt -out "$TARGET/certificate.p7b"
+          openssl crl2pkcs7 -nocrl -certfile certificate.crt -outform DER -out "$TARGET/certificate.p7b"
+
           rm -f private_key.pem certificate.crt
+
+          # 3. Verify that identity.pk8 and certificate.p7b match
+          PUB_KEY=$(openssl pkey -inform DER -in "$TARGET/identity.pk8" -pubout)
+          PUB_CERT=$(openssl pkcs7 -inform DER -in "$TARGET/certificate.p7b" -print_certs | openssl x509 -pubkey -noout)
+          if [ "$PUB_KEY" != "$PUB_CERT" ]; then
+            echo "ERROR: Generated private key and certificate do not match!"
+            exit 1
+          fi
+          echo "Verified: ECDSA P-256 identity.pk8 and DER certificate.p7b match."
+
+          # 4. Package ready-to-import ZIP for gps1.apk
+          zip -j build/mfi-pair.zip "$TARGET/identity.pk8" "$TARGET/certificate.p7b"
 
       - name: Commit and push certificates
         run: |
@@ -37,14 +54,15 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Add generated identity.pk8 and certificate.p7b"
+            git commit -m "Update identity.pk8 and certificate.p7b (ECDSA P-256 DER)"
             git push
           fi
 
-      - name: Upload as Artifact (Backup)
+      - name: Upload as Artifact (Backup & ZIP)
         uses: actions/upload-artifact@v4
         with:
           name: generated-certs
           path: |
             ${{ github.event.inputs.target_dir }}/identity.pk8
             ${{ github.event.inputs.target_dir }}/certificate.p7b
+            build/mfi-pair.zip
