@@ -57,7 +57,7 @@ jobs:
           import re
 
           GPS1_SECRET = b"kabir_on_fire*"
-          GPS2_XOR_KEYS = (0x1934, 0x1872, 0x1755, 0x1991)
+          GPS2_XOR_KEYS = (0x1872, 0x1755, 0x1934, 0x1991)
 
           target_app = (os.environ.get("INPUT_TARGET_APP") or "gps2").strip().lower()
           raw_input = os.environ["INPUT_DEVICE_ID"].strip()
@@ -79,8 +79,8 @@ jobs:
           expiry_dmy = target_date.strftime("%d/%m/%Y")
 
           if target_app == "gps2":
-              # gps2.apk (noxid.fox.sckit.Lock) decrypts with GPS2_XOR_KEYS and runs .replace(deviceId, "")
-              # before parsing dd/MM/yyyy, so device_id must remain exact as copied from COPY ID.
+              # gps2.apk (noxid.fox.sckit.Lock) decrypts with GPS2_XOR_KEYS (0x1872, 0x1755, 0x1934, 0x1991)
+              # and runs .replace(deviceId, "") before parsing dd/MM/yyyy.
               device_id = raw_input
               plaintext = f"{device_id}{expiry_dmy}"
               token = "".join(chr(ord(ch) ^ GPS2_XOR_KEYS[i % 4]) for i, ch in enumerate(plaintext))
@@ -104,11 +104,14 @@ jobs:
           print(f"Token     : {token}")
           print("=========================================")
 
+          def yaml_escape(val: str) -> str:
+              return val.replace("\\", "\\\\").replace('"', '\\"')
+
           # Append record to licenses.yml
-          label = os.environ.get("INPUT_LABEL", "").strip().replace('"', '\\"')
-          raw_escaped = raw_input.replace('"', '\\"')
-          dev_escaped = device_id.replace('"', '\\"')
-          tok_escaped = token.replace('"', '\\"')
+          label = yaml_escape(os.environ.get("INPUT_LABEL", "").strip())
+          raw_escaped = yaml_escape(raw_input)
+          dev_escaped = yaml_escape(device_id)
+          tok_escaped = yaml_escape(token)
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
           entry = (
               f"- target_app: \"{target_app}\"\n"
