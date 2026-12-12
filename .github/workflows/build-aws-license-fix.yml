@@ -1,0 +1,467 @@
+name: Build AWS License Fix (LSPosed Module)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-aws-license-fix.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Generate LSPosed Module Sources & Manifest
+        run: |
+          mkdir -p \
+            src/org/fixkeygen/awslicensefix \
+            stubs/de/robv/android/xposed/callbacks \
+            res/values \
+            assets \
+            build/classes \
+            build/stubs_classes \
+            build/apk \
+            build/gen
+
+          cat << 'EOF' > AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="org.fixkeygen.awslicensefix"
+              android:versionCode="1"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <application android:label="AWS License Fix">
+                  <meta-data
+                      android:name="xposedmodule"
+                      android:value="true" />
+                  <meta-data
+                      android:name="xposeddescription"
+                      android:value="Offline license fix for AWS Pro without modifying aws.apk" />
+                  <meta-data
+                      android:name="xposedminversion"
+                      android:value="53" />
+                  <meta-data
+                      android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > res/values/arrays.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>net.jahez.awsaned.third</item>
+                  <item>net.jahez.fleets</item>
+              </string-array>
+          </resources>
+          EOF
+
+          cat << 'EOF' > assets/xposed_init
+          org.fixkeygen.awslicensefix.AwsLicenseHook
+          EOF
+
+          # Compile-time Xposed API stubs (excluded from classes.dex)
+          cat << 'EOF' > stubs/de/robv/android/xposed/XC_MethodHook.java
+          package de.robv.android.xposed;
+          import java.lang.reflect.Member;
+          public abstract class XC_MethodHook {
+              public static class MethodHookParam {
+                  public Member method;
+                  public Object thisObject;
+                  public Object[] args;
+                  public Object getResult() { return null; }
+                  public void setResult(Object result) {}
+                  public Throwable getThrowable() { return null; }
+                  public boolean hasThrowable() { return false; }
+              }
+              protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
+              protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
+          }
+          EOF
+
+          cat << 'EOF' > stubs/de/robv/android/xposed/callbacks/XC_LoadPackage.java
+          package de.robv.android.xposed.callbacks;
+          import android.content.pm.ApplicationInfo;
+          public final class XC_LoadPackage {
+              public static final class LoadPackageParam {
+                  public String packageName;
+                  public String processName;
+                  public ClassLoader classLoader;
+                  public ApplicationInfo appInfo;
+                  public boolean isFirstApplication;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > stubs/de/robv/android/xposed/IXposedHookLoadPackage.java
+          package de.robv.android.xposed;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+          public interface IXposedHookLoadPackage {
+              void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
+          }
+          EOF
+
+          cat << 'EOF' > stubs/de/robv/android/xposed/XposedBridge.java
+          package de.robv.android.xposed;
+          public final class XposedBridge {
+              public static void log(String text) {}
+              public static void log(Throwable t) {}
+          }
+          EOF
+
+          cat << 'EOF' > stubs/de/robv/android/xposed/XposedHelpers.java
+          package de.robv.android.xposed;
+          public final class XposedHelpers {
+              public static Class<?> findClassIfExists(String className, ClassLoader classLoader) { return null; }
+              public static Object findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) { return null; }
+              public static Object findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) { return null; }
+              public static Object newInstance(Class<?> clazz, Object... args) { return null; }
+              public static void setBooleanField(Object obj, String fieldName, boolean value) {}
+              public static void setIntField(Object obj, String fieldName, int value) {}
+              public static void setLongField(Object obj, String fieldName, long value) {}
+              public static void setObjectField(Object obj, String fieldName, Object value) {}
+          }
+          EOF
+
+          cat << 'EOF' > src/org/fixkeygen/awslicensefix/AwsLicenseHook.java
+          package org.fixkeygen.awslicensefix;
+
+          import android.content.Context;
+          import android.os.SystemClock;
+          import android.provider.Settings;
+
+          import java.util.Collections;
+          import java.util.HashSet;
+          import java.util.Set;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public class AwsLicenseHook implements IXposedHookLoadPackage {
+              private static final String TARGET_AWS = "net.jahez.awsaned.third";
+              private static final String TARGET_FLEETS = "net.jahez.fleets";
+              private static final long TEN_YEARS_MS = 3650L * 86400000L;
+
+              private static Set<String> allowedFeatures() {
+                  Set<String> set = new HashSet<String>();
+                  set.add("order_interceptor");
+                  set.add("selfie_verification_bypass");
+                  set.add("samurai_fallback_alpha");
+                  return set;
+              }
+
+              private static int readBootCount(Context ctx) {
+                  if (ctx == null) return 1;
+                  try {
+                      return Settings.Global.getInt(ctx.getContentResolver(), "boot_count", 1);
+                  } catch (Throwable ignored) {
+                      return 1;
+                  }
+              }
+
+              private static Object buildValidWs1(ClassLoader cl, Context ctx) {
+                  Class<?> ws1Class = XposedHelpers.findClassIfExists("ws1", cl);
+                  if (ws1Class == null) return null;
+                  long now = System.currentTimeMillis();
+                  long future = now + TEN_YEARS_MS;
+                  long monoNow = SystemClock.elapsedRealtime();
+                  long monoFuture = monoNow + TEN_YEARS_MS;
+                  int boot = readBootCount(ctx);
+                  try {
+                      Object obj = XposedHelpers.newInstance(ws1Class);
+                      XposedHelpers.setBooleanField(obj, "a", true);
+                      XposedHelpers.setLongField(obj, "b", future);
+                      XposedHelpers.setLongField(obj, "c", future);
+                      XposedHelpers.setLongField(obj, "d", monoNow);
+                      XposedHelpers.setLongField(obj, "e", monoFuture);
+                      XposedHelpers.setIntField(obj, "f", boot);
+                      XposedHelpers.setLongField(obj, "g", 1L);
+                      XposedHelpers.setLongField(obj, "h", 1L);
+                      XposedHelpers.setObjectField(obj, "i", allowedFeatures());
+                      XposedHelpers.setBooleanField(obj, "j", false);
+                      return obj;
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] buildValidWs1 error: " + t);
+                      return null;
+                  }
+              }
+
+              private static Object buildValidTs1(ClassLoader cl) {
+                  Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
+                  if (ts1Class == null) return null;
+                  long now = System.currentTimeMillis();
+                  long start = now - 86400000L;
+                  long future = now + TEN_YEARS_MS;
+                  long monoNow = SystemClock.elapsedRealtime();
+                  long monoFuture = monoNow + TEN_YEARS_MS;
+                  try {
+                      return XposedHelpers.newInstance(
+                              ts1Class,
+                              true,                  // a: isAuthorized
+                              true,                  // b: hasStoredSession
+                              future,                // c: licenseExpiresAtEpochMs
+                              start,                 // d: licenseTermStartEpochMs
+                              future,                // e: authorizationExpiresAtEpochMs
+                              "AWS Pro License",     // f: planLabel
+                              "ACTIVE",              // g: licenseStatus
+                              "UNLOCKED",            // h: boundDeviceDisplayId
+                              "",                    // i: revocationReasonCode
+                              false,                 // j: isOfflineLocked
+                              allowedFeatures(),     // k: allowedFeatures
+                              1L,                    // l: authorizationVersion
+                              1L,                    // m: featurePolicyVersion
+                              monoNow,               // n: monotonicAnchorElapsedMs
+                              monoFuture,            // o: monotonicDeadlineElapsedMs
+                              1                      // p: anchorBootCount
+                      );
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] buildValidTs1 error: " + t);
+                      return null;
+                  }
+              }
+
+              private static Object buildValidFt1(ClassLoader cl) {
+                  Class<?> ft1Class = XposedHelpers.findClassIfExists("ft1", cl);
+                  if (ft1Class == null) return null;
+                  long now = System.currentTimeMillis();
+                  long start = now - 86400000L;
+                  long future = now + TEN_YEARS_MS;
+                  try {
+                      Object fh3 = null;
+                      Class<?> fh3Class = XposedHelpers.findClassIfExists("fh3", cl);
+                      if (fh3Class != null) {
+                          fh3 = XposedHelpers.newInstance(fh3Class, "", "", "local", "Ed25519");
+                      }
+                      return XposedHelpers.newInstance(
+                              ft1Class,
+                              fh3,                       // a: envelope
+                              Collections.emptyList(),   // b: signingKeys
+                              "AWS-PRO-LOCAL",           // c: licenseId
+                              "ACTIVE",                  // d: status
+                              "AWS Pro License",         // e: planLabel
+                              future,                    // f
+                              start,                     // g
+                              future,                    // h
+                              now,                       // i
+                              "UNLOCKED",                // j
+                              1L,                        // k
+                              1L,                        // l
+                              future,                    // m
+                              1                          // n
+                      );
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] buildValidFt1 error: " + t);
+                      return null;
+                  }
+              }
+
+              private static void installAwsHooks(final ClassLoader cl) {
+                  if (cl == null) return;
+
+                  // 1. Integrity / Signature check (rk.b)
+                  try {
+                      Class<?> rkClass = XposedHelpers.findClassIfExists("rk", cl);
+                      if (rkClass != null) {
+                          XposedHelpers.findAndHookMethod(rkClass, "b", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] rk.b hook failed: " + t);
+                  }
+
+                  // 2. License bridge (bt1)
+                  try {
+                      final Class<?> bt1Class = XposedHelpers.findClassIfExists("bt1", cl);
+                      if (bt1Class != null) {
+                          XposedHelpers.findAndHookMethod(bt1Class, "j", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(bt1Class, "k", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(bt1Class, "e", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(System.currentTimeMillis() + TEN_YEARS_MS);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(bt1Class, "r", Context.class, boolean.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Context ctx = (Context) param.args[0];
+                                  Object ws1 = buildValidWs1(cl, ctx);
+                                  if (ws1 != null) {
+                                      param.setResult(ws1);
+                                  }
+                              }
+                          });
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] bt1 hooks failed: " + t);
+                  }
+
+                  // 3. License session manager (ss1)
+                  try {
+                      Class<?> ss1Class = XposedHelpers.findClassIfExists("ss1", cl);
+                      Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
+                      if (ss1Class != null) {
+                          XposedHelpers.findAndHookMethod(ss1Class, "f", new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Object ts1 = buildValidTs1(cl);
+                                  if (ts1 != null) {
+                                      param.setResult(ts1);
+                                  }
+                              }
+                          });
+                          if (ts1Class != null) {
+                              XposedHelpers.findAndHookMethod(ss1Class, "m", ts1Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      param.setResult(Boolean.TRUE);
+                                  }
+                              });
+                          }
+                          XposedHelpers.findAndHookMethod(ss1Class, "w", boolean.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(ss1Class, "s", boolean.class, String.class, boolean.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Object ts1 = buildValidTs1(cl);
+                                  if (ts1 != null) {
+                                      param.setResult(ts1);
+                                  }
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(ss1Class, "j", new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  if (param.getResult() == null) {
+                                      Object ft1 = buildValidFt1(cl);
+                                      if (ft1 != null) {
+                                          param.setResult(ft1);
+                                      }
+                                  }
+                              }
+                          });
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] ss1 hooks failed: " + t);
+                  }
+              }
+
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
+                  if (lpparam == null || lpparam.packageName == null) return;
+
+                  if (TARGET_AWS.equals(lpparam.packageName)) {
+                      installAwsHooks(lpparam.classLoader);
+                      return;
+                  }
+
+                  if (TARGET_FLEETS.equals(lpparam.packageName)) {
+                      // Hook ContextImpl.createPackageContext so when aws.apk's XposedInit loads
+                      // net.jahez.awsaned.third inside net.jahez.fleets, we also hook its ClassLoader.
+                      try {
+                          XposedHelpers.findAndHookMethod(
+                                  "android.app.ContextImpl",
+                                  lpparam.classLoader,
+                                  "createPackageContext",
+                                  String.class,
+                                  int.class,
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void afterHookedMethod(MethodHookParam param) {
+                                          if (param.args != null && param.args.length > 0
+                                                  && TARGET_AWS.equals(param.args[0])) {
+                                              Object res = param.getResult();
+                                              if (res instanceof Context) {
+                                                  installAwsHooks(((Context) res).getClassLoader());
+                                              }
+                                          }
+                                      }
+                                  });
+                      } catch (Throwable t) {
+                          XposedBridge.log("[AwsLicenseFix] createPackageContext hook failed: " + t);
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile, Package, and Sign LSPosed Module APK
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)
+
+          "$BUILD_TOOLS/aapt2" compile --dir res -o build/res.zip
+
+          "$BUILD_TOOLS/aapt2" link \
+            -o build/base.apk \
+            -I "$PLATFORM/android.jar" \
+            --manifest AndroidManifest.xml \
+            -A assets \
+            build/res.zip \
+            --java build/gen
+
+          javac -source 8 -target 8 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -d build/stubs_classes \
+            $(find stubs -name '*.java')
+
+          javac -source 8 -target 8 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -cp build/stubs_classes \
+            -d build/classes \
+            src/org/fixkeygen/awslicensefix/AwsLicenseHook.java
+
+          "$BUILD_TOOLS/d8" \
+            --lib "$PLATFORM/android.jar" \
+            --output build/apk \
+            $(find build/classes -name '*.class')
+
+          zip -j build/base.apk build/apk/classes.dex
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/base.apk build/aligned.apk
+
+          keytool -genkey -v -keystore build/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=AwsLicenseFix,O=Dev,C=IQ"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --out build/aws-license-fix.apk \
+            build/aligned.apk
+
+      - name: Upload AWS License Fix APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-license-fix-apk
+          path: build/aws-license-fix.apk
