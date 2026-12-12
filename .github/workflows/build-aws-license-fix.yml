@@ -122,7 +122,11 @@ jobs:
               public static Class<?> findClassIfExists(String className, ClassLoader classLoader) { return null; }
               public static Object findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) { return null; }
               public static Object findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) { return null; }
+              public static Object findAndHookConstructor(Class<?> clazz, Object... parameterTypesAndCallback) { return null; }
               public static Object newInstance(Class<?> clazz, Object... args) { return null; }
+              public static Object callMethod(Object obj, String methodName, Object... args) { return null; }
+              public static Object getObjectField(Object obj, String fieldName) { return null; }
+              public static Object getStaticObjectField(Class<?> clazz, String fieldName) { return null; }
               public static void setBooleanField(Object obj, String fieldName, boolean value) {}
               public static void setIntField(Object obj, String fieldName, int value) {}
               public static void setLongField(Object obj, String fieldName, long value) {}
@@ -265,10 +269,67 @@ jobs:
                   }
               }
 
+              private static void pushTs1ToStateFlow(Object ss1Instance, Object ts1) {
+                  if (ss1Instance == null || ts1 == null) return;
+                  try {
+                      Object stateFlow = XposedHelpers.getObjectField(ss1Instance, "x");
+                      if (stateFlow != null) {
+                          XposedHelpers.callMethod(stateFlow, "h", ts1);
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] pushTs1ToStateFlow error: " + t);
+                  }
+              }
+
+              private static Object buildValidZe1(ClassLoader cl) {
+                  Class<?> ze1Class = XposedHelpers.findClassIfExists("ze1", cl);
+                  if (ze1Class == null) return null;
+                  long now = SystemClock.elapsedRealtime();
+                  try {
+                      return XposedHelpers.newInstance(
+                              ze1Class,
+                              true,                      // trusted
+                              "",                        // certSha256Hex
+                              "",                        // contentDigestSummaryHex
+                              Collections.emptyList(),   // lineageCertSha256s
+                              "",                        // selfCodeHashHex
+                              Collections.emptyList(),   // reasonCodes
+                              now,                       // verifiedAtElapsedMs
+                              1L                         // elapsedVerifyMs
+                      );
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] buildValidZe1 error: " + t);
+                      return null;
+                  }
+              }
+
+              private static Object buildValidNy1(ClassLoader cl) {
+                  Class<?> ny1Class = XposedHelpers.findClassIfExists("ny1", cl);
+                  if (ny1Class == null) return null;
+                  try {
+                      return XposedHelpers.newInstance(ny1Class, true, "");
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] buildValidNy1 error: " + t);
+                      return null;
+                  }
+              }
+
+              private static Object getKotlinUnit(ClassLoader cl) {
+                  Class<?> unitClass = XposedHelpers.findClassIfExists("c24", cl);
+                  if (unitClass == null) return null;
+                  try {
+                      return XposedHelpers.getStaticObjectField(unitClass, "a");
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
               private static void installAwsHooks(final ClassLoader cl) {
                   if (cl == null) return;
 
-                  // 1. Integrity / Signature check (rk.b)
+                  final Class<?> sb0Class = XposedHelpers.findClassIfExists("sb0", cl);
+
+                  // 1. Integrity / Signature check (rk)
                   try {
                       Class<?> rkClass = XposedHelpers.findClassIfExists("rk", cl);
                       if (rkClass != null) {
@@ -278,9 +339,38 @@ jobs:
                                   param.setResult(Boolean.TRUE);
                               }
                           });
+                          XposedHelpers.findAndHookMethod(rkClass, "d", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(rkClass, "f", long.class, Context.class, boolean.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Object ze1 = buildValidZe1(cl);
+                                  if (ze1 != null) param.setResult(ze1);
+                              }
+                          });
+                          XposedHelpers.findAndHookMethod(rkClass, "h", Context.class, boolean.class, boolean.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Object ze1 = buildValidZe1(cl);
+                                  if (ze1 != null) param.setResult(ze1);
+                              }
+                          });
+                          if (sb0Class != null) {
+                              XposedHelpers.findAndHookMethod(rkClass, "c", Context.class, sb0Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      Object ze1 = buildValidZe1(cl);
+                                      if (ze1 != null) param.setResult(ze1);
+                                  }
+                              });
+                          }
                       }
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] rk.b hook failed: " + t);
+                      XposedBridge.log("[AwsLicenseFix] rk hooks failed: " + t);
                   }
 
                   // 2. License bridge (bt1)
@@ -305,6 +395,12 @@ jobs:
                                   param.setResult(System.currentTimeMillis() + TEN_YEARS_MS);
                               }
                           });
+                          XposedHelpers.findAndHookMethod(bt1Class, "i", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(allowedFeatures());
+                              }
+                          });
                           XposedHelpers.findAndHookMethod(bt1Class, "r", Context.class, boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
@@ -320,16 +416,45 @@ jobs:
                       XposedBridge.log("[AwsLicenseFix] bt1 hooks failed: " + t);
                   }
 
-                  // 3. License session manager (ss1)
+                  // 3. Stored session validity (lm3.a)
+                  try {
+                      Class<?> lm3Class = XposedHelpers.findClassIfExists("lm3", cl);
+                      if (lm3Class != null) {
+                          XposedHelpers.findAndHookMethod(lm3Class, "a", new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("[AwsLicenseFix] lm3.a hook failed: " + t);
+                  }
+
+                  // 4. License session manager (ss1) + MutableStateFlow (x)
                   try {
                       Class<?> ss1Class = XposedHelpers.findClassIfExists("ss1", cl);
                       Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
                       if (ss1Class != null) {
+                          Class<?> cp1Class = XposedHelpers.findClassIfExists("cp1", cl);
+                          Class<?> nq0Class = XposedHelpers.findClassIfExists("nq0", cl);
+                          Class<?> ca4Class = XposedHelpers.findClassIfExists("ca4", cl);
+                          Class<?> q5Class = XposedHelpers.findClassIfExists("q5", cl);
+                          if (cp1Class != null && nq0Class != null && ca4Class != null && q5Class != null) {
+                              XposedHelpers.findAndHookConstructor(ss1Class, cp1Class, nq0Class, ca4Class, q5Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void afterHookedMethod(MethodHookParam param) {
+                                      Object ts1 = buildValidTs1(cl);
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                  }
+                              });
+                          }
                           XposedHelpers.findAndHookMethod(ss1Class, "f", new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   Object ts1 = buildValidTs1(cl);
                                   if (ts1 != null) {
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
                                       param.setResult(ts1);
                                   }
                               }
@@ -353,6 +478,7 @@ jobs:
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   Object ts1 = buildValidTs1(cl);
                                   if (ts1 != null) {
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
                                       param.setResult(ts1);
                                   }
                               }
@@ -368,6 +494,41 @@ jobs:
                                   }
                               }
                           });
+                          if (sb0Class != null) {
+                              XC_MethodHook ts1SuspendHook = new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      Object ts1 = buildValidTs1(cl);
+                                      if (ts1 != null) {
+                                          pushTs1ToStateFlow(param.thisObject, ts1);
+                                          param.setResult(ts1);
+                                      }
+                                  }
+                              };
+                              XposedHelpers.findAndHookMethod(ss1Class, "q", boolean.class, sb0Class, ts1SuspendHook);
+                              XposedHelpers.findAndHookMethod(ss1Class, "r", boolean.class, sb0Class, ts1SuspendHook);
+                              XposedHelpers.findAndHookMethod(ss1Class, "e", boolean.class, sb0Class, ts1SuspendHook);
+                              XposedHelpers.findAndHookMethod(ss1Class, "o", sb0Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      Object ts1 = buildValidTs1(cl);
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                      Object ny1 = buildValidNy1(cl);
+                                      if (ny1 != null) {
+                                          param.setResult(ny1);
+                                      }
+                                  }
+                              });
+                              XposedHelpers.findAndHookMethod(ss1Class, "h", long.class, sb0Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      Object unit = getKotlinUnit(cl);
+                                      if (unit != null) {
+                                          param.setResult(unit);
+                                      }
+                                  }
+                              });
+                          }
                       }
                   } catch (Throwable t) {
                       XposedBridge.log("[AwsLicenseFix] ss1 hooks failed: " + t);
