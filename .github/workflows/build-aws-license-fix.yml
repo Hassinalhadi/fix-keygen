@@ -33,8 +33,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.awslicensefix"
-              android:versionCode="3"
-              android:versionName="2.1">
+              android:versionCode="4"
+              android:versionName="2.2">
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
               <queries>
                   <package android:name="net.jahez.awsaned.third" />
@@ -437,7 +437,7 @@ jobs:
                           sb.append("=== AWS License Fix Diagnostics ===\n");
                           sb.append(getPkgInfo("net.jahez.awsaned.third")).append('\n');
                           sb.append(getPkgInfo("net.jahez.fleets")).append('\n');
-                          sb.append("Module: org.fixkeygen.awslicensefix v2.1\n\n");
+                          sb.append("Module: org.fixkeygen.awslicensefix v2.2\n\n");
 
                           sb.append("=== 1. File Logs (Root / Shared) ===\n");
                           String fileLogs = runCommand(true,
@@ -1228,6 +1228,47 @@ jobs:
                   if (TARGET_FLEETS.equals(lpparam.packageName)) {
                       AwsLog.setProcessTag("fleets");
                       AwsLog.i("handleLoadPackage: " + lpparam.packageName + " (proc=" + lpparam.processName + ")");
+                      // Spoof Play Store installer for Saned (fixes "Not installed from Play Store" dialog)
+                      try {
+                          XposedHelpers.findAndHookMethod(
+                                  "android.app.ApplicationPackageManager",
+                                  lpparam.classLoader,
+                                  "getInstallerPackageName",
+                                  String.class,
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          if (param.args != null && param.args.length > 0
+                                                  && TARGET_FLEETS.equals(param.args[0])) {
+                                              param.setResult("com.android.vending");
+                                          }
+                                      }
+                                  });
+                          AwsLog.i("hooked getInstallerPackageName -> com.android.vending");
+                      } catch (Throwable t) {
+                          AwsLog.e("hook getInstallerPackageName failed", t);
+                      }
+                      if (android.os.Build.VERSION.SDK_INT >= 30) {
+                          try {
+                              Class<?> isiClass = XposedHelpers.findClassIfExists("android.content.pm.InstallSourceInfo", lpparam.classLoader);
+                              if (isiClass != null) {
+                                  XC_MethodHook playStoreHook = new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          param.setResult("com.android.vending");
+                                      }
+                                  };
+                                  for (String mName : new String[]{"getInstallingPackageName", "getInitiatingPackageName", "getOriginatingPackageName"}) {
+                                      try {
+                                          XposedHelpers.findAndHookMethod(isiClass, mName, playStoreHook);
+                                      } catch (Throwable ignored) {}
+                                  }
+                                  AwsLog.i("hooked InstallSourceInfo -> com.android.vending");
+                              }
+                          } catch (Throwable t) {
+                              AwsLog.e("hook InstallSourceInfo failed", t);
+                          }
+                      }
                       try {
                           XposedHelpers.findAndHookMethod(
                                   "android.app.ContextImpl",
