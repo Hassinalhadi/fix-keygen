@@ -33,9 +33,13 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.awslicensefix"
-              android:versionCode="2"
-              android:versionName="2.0">
+              android:versionCode="3"
+              android:versionName="2.1">
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <queries>
+                  <package android:name="net.jahez.awsaned.third" />
+                  <package android:name="net.jahez.fleets" />
+              </queries>
               <application android:label="AWS License Fix">
                   <meta-data
                       android:name="xposedmodule"
@@ -85,6 +89,9 @@ jobs:
           package de.robv.android.xposed;
           import java.lang.reflect.Member;
           public abstract class XC_MethodHook {
+              public class Unhook {
+                  public void unhook() {}
+              }
               public static class MethodHookParam {
                   public Member method;
                   public Object thisObject;
@@ -133,10 +140,10 @@ jobs:
           package de.robv.android.xposed;
           public final class XposedHelpers {
               public static Class<?> findClassIfExists(String className, ClassLoader classLoader) { return null; }
-              public static Object findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) { return null; }
-              public static Object findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) { return null; }
-              public static Object findAndHookConstructor(Class<?> clazz, Object... parameterTypesAndCallback) { return null; }
-              public static Object findAndHookConstructor(String className, ClassLoader classLoader, Object... parameterTypesAndCallback) { return null; }
+              public static XC_MethodHook.Unhook findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) { return null; }
+              public static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) { return null; }
+              public static XC_MethodHook.Unhook findAndHookConstructor(Class<?> clazz, Object... parameterTypesAndCallback) { return null; }
+              public static XC_MethodHook.Unhook findAndHookConstructor(String className, ClassLoader classLoader, Object... parameterTypesAndCallback) { return null; }
               public static Object newInstance(Class<?> clazz, Object... args) { return null; }
               public static Object callMethod(Object obj, String methodName, Object... args) { return null; }
               public static Object getObjectField(Object obj, String fieldName) { return null; }
@@ -430,7 +437,7 @@ jobs:
                           sb.append("=== AWS License Fix Diagnostics ===\n");
                           sb.append(getPkgInfo("net.jahez.awsaned.third")).append('\n');
                           sb.append(getPkgInfo("net.jahez.fleets")).append('\n');
-                          sb.append("Module: org.fixkeygen.awslicensefix v2.0\n\n");
+                          sb.append("Module: org.fixkeygen.awslicensefix v2.1\n\n");
 
                           sb.append("=== 1. File Logs (Root / Shared) ===\n");
                           String fileLogs = runCommand(true,
@@ -793,8 +800,6 @@ jobs:
                           AwsLog.e("hook rk.b failed", t);
                       }
 
-                      // IMPORTANT: rk.d(Context) returns false for net.jahez.awsaned.third and true for host (fleets).
-                      // Do NOT force rk.d to true in aws app, or LicenseKeepAliveService (rp1) will think it's in host!
                       try {
                           XposedHelpers.findAndHookMethod(rkClass, "d", Context.class, new XC_MethodHook() {
                               @Override
@@ -846,7 +851,6 @@ jobs:
 
                       if (sb0Class != null) {
                           try {
-                              // rk.c(Context, sb0) returns Boolean, NOT ze1!
                               XposedHelpers.findAndHookMethod(rkClass, "c", Context.class, sb0Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
