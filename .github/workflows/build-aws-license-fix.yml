@@ -33,8 +33,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.awslicensefix"
-              android:versionCode="1"
-              android:versionName="1.0">
+              android:versionCode="2"
+              android:versionName="2.0">
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
               <application android:label="AWS License Fix">
                   <meta-data
@@ -42,13 +42,26 @@ jobs:
                       android:value="true" />
                   <meta-data
                       android:name="xposeddescription"
-                      android:value="Offline license fix for AWS Pro without modifying aws.apk" />
+                      android:value="Offline license fix and diagnostic log viewer for AWS Pro" />
                   <meta-data
                       android:name="xposedminversion"
                       android:value="53" />
                   <meta-data
                       android:name="xposedscope"
                       android:resource="@array/xposed_scope" />
+                  <activity
+                      android:name="org.fixkeygen.awslicensefix.LogViewerActivity"
+                      android:label="AWS License Fix"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+                      </intent-filter>
+                  </activity>
               </application>
           </manifest>
           EOF
@@ -123,6 +136,7 @@ jobs:
               public static Object findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) { return null; }
               public static Object findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) { return null; }
               public static Object findAndHookConstructor(Class<?> clazz, Object... parameterTypesAndCallback) { return null; }
+              public static Object findAndHookConstructor(String className, ClassLoader classLoader, Object... parameterTypesAndCallback) { return null; }
               public static Object newInstance(Class<?> clazz, Object... args) { return null; }
               public static Object callMethod(Object obj, String methodName, Object... args) { return null; }
               public static Object getObjectField(Object obj, String fieldName) { return null; }
@@ -134,9 +148,372 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > src/org/fixkeygen/awslicensefix/AwsLog.java
+          package org.fixkeygen.awslicensefix;
+
+          import android.content.Context;
+          import android.os.Environment;
+          import android.util.Log;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.LinkedList;
+          import java.util.Locale;
+
+          import de.robv.android.xposed.XposedBridge;
+
+          public final class AwsLog {
+              public static final String TAG = "AwsLicenseFix";
+              private static final int MAX_BUFFER_LINES = 400;
+              private static final long MAX_LOG_FILE_BYTES = 512L * 1024L;
+              private static final LinkedList<String> BUFFER = new LinkedList<String>();
+              private static volatile Context sContext;
+              private static volatile String sProcessTag = "init";
+
+              private AwsLog() {}
+
+              public static void setProcessTag(String tag) {
+                  if (tag != null && !tag.isEmpty()) {
+                      sProcessTag = tag;
+                  }
+              }
+
+              public static void initContext(Context ctx) {
+                  if (ctx == null) return;
+                  Context app = ctx.getApplicationContext();
+                  sContext = (app != null) ? app : ctx;
+                  flushBufferToFile();
+              }
+
+              private static String timestamp() {
+                  try {
+                      return new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
+                  } catch (Throwable t) {
+                      return String.valueOf(System.currentTimeMillis());
+                  }
+              }
+
+              public static void i(String msg) {
+                  log("I", msg, null);
+              }
+
+              public static void w(String msg) {
+                  log("W", msg, null);
+              }
+
+              public static void e(String msg, Throwable t) {
+                  log("E", msg, t);
+              }
+
+              private static void log(String level, String msg, Throwable t) {
+                  String line = "[" + timestamp() + "][" + level + "][" + sProcessTag + "] " + msg;
+                  if (t != null) {
+                      line = line + " | ERR=" + Log.getStackTraceString(t);
+                  }
+                  try {
+                      if ("E".equals(level)) {
+                          Log.e(TAG, line);
+                      } else if ("W".equals(level)) {
+                          Log.w(TAG, line);
+                      } else {
+                          Log.i(TAG, line);
+                      }
+                  } catch (Throwable ignored) {}
+
+                  try {
+                      XposedBridge.log("[AwsLicenseFix] " + line);
+                  } catch (Throwable ignored) {}
+
+                  synchronized (BUFFER) {
+                      BUFFER.add(line);
+                      while (BUFFER.size() > MAX_BUFFER_LINES) {
+                          BUFFER.removeFirst();
+                      }
+                  }
+                  writeLineToFiles(line);
+              }
+
+              private static synchronized void flushBufferToFile() {
+                  if (sContext == null) return;
+                  StringBuilder sb = new StringBuilder();
+                  synchronized (BUFFER) {
+                      for (String s : BUFFER) {
+                          sb.append(s).append('\n');
+                      }
+                  }
+                  if (sb.length() > 0) {
+                      appendRaw(getAppLogFile(sContext), sb.toString());
+                  }
+              }
+
+              private static synchronized void writeLineToFiles(String line) {
+                  String data = line + "\n";
+                  if (sContext != null) {
+                      appendRaw(getAppLogFile(sContext), data);
+                  }
+                  try {
+                      File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                      if (dl != null && (dl.exists() || dl.mkdirs()) && dl.canWrite()) {
+                          appendRaw(new File(dl, "AwsLicenseFix_log.txt"), data);
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              private static File getAppLogFile(Context ctx) {
+                  try {
+                      File ext = ctx.getExternalFilesDir(null);
+                      if (ext != null) {
+                          return new File(ext, "aws_license_fix.log");
+                      }
+                  } catch (Throwable ignored) {}
+                  try {
+                      return new File(ctx.getFilesDir(), "aws_license_fix.log");
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              private static void appendRaw(File f, String text) {
+                  if (f == null) return;
+                  try {
+                      File parent = f.getParentFile();
+                      if (parent != null && !parent.exists()) {
+                          parent.mkdirs();
+                      }
+                      boolean append = !(f.exists() && f.length() > MAX_LOG_FILE_BYTES);
+                      FileOutputStream fos = new FileOutputStream(f, append);
+                      try {
+                          fos.write(text.getBytes(StandardCharsets.UTF_8));
+                      } finally {
+                          fos.close();
+                      }
+                  } catch (Throwable ignored) {}
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/org/fixkeygen/awslicensefix/LogViewerActivity.java
+          package org.fixkeygen.awslicensefix;
+
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.pm.PackageInfo;
+          import android.graphics.Typeface;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.HorizontalScrollView;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.InputStreamReader;
+
+          public class LogViewerActivity extends Activity {
+              private TextView mLogText;
+              private ScrollView mScrollView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF0D1117);
+                  root.setPadding(24, 32, 24, 24);
+
+                  TextView title = new TextView(this);
+                  title.setText("AWS License Fix — Log Capture");
+                  title.setTextColor(0xFF00E676);
+                  title.setTextSize(18f);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  root.addView(title);
+
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("Captures AwsLicenseFix, LSPosed & target app license logs");
+                  subtitle.setTextColor(0xFF8B949E);
+                  subtitle.setTextSize(12f);
+                  subtitle.setPadding(0, 4, 0, 16);
+                  root.addView(subtitle);
+
+                  LinearLayout btnRow = new LinearLayout(this);
+                  btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                  Button refreshBtn = makeButton("Capture Logs", 0xFF1F6FEB);
+                  refreshBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          captureLogsAsync();
+                      }
+                  });
+
+                  Button copyBtn = makeButton("Copy", 0xFF238636);
+                  copyBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          if (cm != null && mLogText != null) {
+                              cm.setPrimaryClip(ClipData.newPlainText("AwsLicenseFix Log", mLogText.getText()));
+                              Toast.makeText(LogViewerActivity.this, "Logs copied to clipboard", Toast.LENGTH_SHORT).show();
+                          }
+                      }
+                  });
+
+                  Button clearBtn = makeButton("Clear", 0xFFDA3633);
+                  clearBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          clearLogsAsync();
+                      }
+                  });
+
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  lp.setMargins(6, 0, 6, 0);
+                  btnRow.addView(refreshBtn, lp);
+                  btnRow.addView(copyBtn, lp);
+                  btnRow.addView(clearBtn, lp);
+                  root.addView(btnRow);
+
+                  mScrollView = new ScrollView(this);
+                  mScrollView.setPadding(0, 16, 0, 0);
+                  HorizontalScrollView hScroll = new HorizontalScrollView(this);
+
+                  mLogText = new TextView(this);
+                  mLogText.setTextColor(0xFFE6EDF3);
+                  mLogText.setTextSize(11f);
+                  mLogText.setTypeface(Typeface.MONOSPACE);
+                  mLogText.setTextIsSelectable(true);
+                  mLogText.setText("Loading logs...");
+
+                  hScroll.addView(mLogText);
+                  mScrollView.addView(hScroll);
+                  root.addView(mScrollView, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  setContentView(root);
+                  captureLogsAsync();
+              }
+
+              private Button makeButton(String text, int bgColor) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextColor(0xFFFFFFFF);
+                  b.setBackgroundColor(bgColor);
+                  b.setAllCaps(false);
+                  return b;
+              }
+
+              private String getPkgInfo(String pkg) {
+                  try {
+                      PackageInfo pi = getPackageManager().getPackageInfo(pkg, 0);
+                      return pkg + " -> INSTALLED (v" + pi.versionName + ", code=" + pi.getLongVersionCode() + ")";
+                  } catch (Throwable t) {
+                      return pkg + " -> NOT FOUND";
+                  }
+              }
+
+              private void captureLogsAsync() {
+                  mLogText.setText("Capturing logs...");
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          final StringBuilder sb = new StringBuilder();
+                          sb.append("=== AWS License Fix Diagnostics ===\n");
+                          sb.append(getPkgInfo("net.jahez.awsaned.third")).append('\n');
+                          sb.append(getPkgInfo("net.jahez.fleets")).append('\n');
+                          sb.append("Module: org.fixkeygen.awslicensefix v2.0\n\n");
+
+                          sb.append("=== 1. File Logs (Root / Shared) ===\n");
+                          String fileLogs = runCommand(true,
+                                  "for f in " +
+                                  "/sdcard/Android/data/net.jahez.awsaned.third/files/aws_license_fix.log " +
+                                  "/sdcard/Android/data/net.jahez.fleets/files/aws_license_fix.log " +
+                                  "/data/user/0/net.jahez.awsaned.third/files/aws_license_fix.log " +
+                                  "/sdcard/Download/AwsLicenseFix_log.txt; do " +
+                                  "if [ -f \"$f\" ]; then echo \"--- $f ---\"; tail -n 150 \"$f\"; fi; done");
+                          if (fileLogs.trim().isEmpty()) {
+                              File dl = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AwsLicenseFix_log.txt");
+                              if (dl.exists()) {
+                                  fileLogs = runCommand(false, "tail -n 150 " + dl.getAbsolutePath());
+                              }
+                          }
+                          sb.append(fileLogs.trim().isEmpty() ? "(no file logs found yet - open AWS Pro first)\n" : fileLogs).append('\n');
+
+                          sb.append("\n=== 2. Logcat (AwsLicenseFix / LSPosed / Errors) ===\n");
+                          String logcat = runCommand(true, "logcat -d -v time -s AwsLicenseFix:V Xposed:V LSPosed-Bridge:V AndroidRuntime:E | tail -n 200");
+                          if (logcat.trim().isEmpty()) {
+                              logcat = runCommand(false, "logcat -d -v time -s AwsLicenseFix:V Xposed:V AndroidRuntime:E | tail -n 100");
+                          }
+                          sb.append(logcat.trim().isEmpty() ? "(no logcat lines - grant root or check LSPosed Logs)\n" : logcat);
+
+                          final String result = sb.toString();
+                          runOnUiThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  mLogText.setText(result);
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private void clearLogsAsync() {
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          runCommand(true,
+                                  "logcat -c; rm -f " +
+                                  "/sdcard/Android/data/net.jahez.awsaned.third/files/aws_license_fix.log " +
+                                  "/sdcard/Android/data/net.jahez.fleets/files/aws_license_fix.log " +
+                                  "/data/user/0/net.jahez.awsaned.third/files/aws_license_fix.log " +
+                                  "/sdcard/Download/AwsLicenseFix_log.txt");
+                          runOnUiThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  Toast.makeText(LogViewerActivity.this, "Logs cleared", Toast.LENGTH_SHORT).show();
+                                  captureLogsAsync();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private String runCommand(boolean useSu, String cmd) {
+                  StringBuilder out = new StringBuilder();
+                  Process p = null;
+                  try {
+                      String[] argv = useSu ? new String[]{"su", "-c", cmd} : new String[]{"sh", "-c", cmd};
+                      p = Runtime.getRuntime().exec(argv);
+                      BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                      String line;
+                      while ((line = br.readLine()) != null) {
+                          out.append(line).append('\n');
+                      }
+                      p.waitFor();
+                  } catch (Throwable ignored) {
+                  } finally {
+                      if (p != null) {
+                          try { p.destroy(); } catch (Throwable ignored) {}
+                      }
+                  }
+                  return out.toString();
+              }
+          }
+          EOF
+
           cat << 'EOF' > src/org/fixkeygen/awslicensefix/AwsLicenseHook.java
           package org.fixkeygen.awslicensefix;
 
+          import android.app.Application;
           import android.content.Context;
           import android.os.SystemClock;
           import android.provider.Settings;
@@ -147,7 +524,6 @@ jobs:
 
           import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
-          import de.robv.android.xposed.XposedBridge;
           import de.robv.android.xposed.XposedHelpers;
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
@@ -155,19 +531,46 @@ jobs:
               private static final String TARGET_AWS = "net.jahez.awsaned.third";
               private static final String TARGET_FLEETS = "net.jahez.fleets";
               private static final long TEN_YEARS_MS = 3650L * 86400000L;
+              private static volatile Context sAppContext;
 
               private static Set<String> allowedFeatures() {
                   Set<String> set = new HashSet<String>();
                   set.add("order_interceptor");
+                  set.add("auto_accept");
+                  set.add("auto_reject");
+                  set.add("distance_filters");
+                  set.add("payout_filtering");
+                  set.add("direct_server_polling");
+                  set.add("high_accuracy_gps");
+                  set.add("mute_saned_audio");
+                  set.add("reported_phone_identity");
+                  set.add("host_app_privacy");
+                  set.add("accepted_order_actions");
+                  set.add("explore_map");
+                  set.add("burst_multi_accept");
+                  set.add("pickup_area_blocking");
+                  set.add("dropoff_area_blocking");
+                  set.add("coordinates_override");
+                  set.add("safe_dry_run_sandbox");
                   set.add("selfie_verification_bypass");
                   set.add("samurai_fallback_alpha");
                   return set;
               }
 
+              private static void captureContext(Context ctx) {
+                  if (ctx != null && sAppContext == null) {
+                      Context app = ctx.getApplicationContext();
+                      sAppContext = (app != null) ? app : ctx;
+                      AwsLog.initContext(sAppContext);
+                  }
+              }
+
               private static int readBootCount(Context ctx) {
-                  if (ctx == null) return 1;
+                  Context c = (ctx != null) ? ctx : sAppContext;
+                  if (c == null) return 1;
                   try {
-                      return Settings.Global.getInt(ctx.getContentResolver(), "boot_count", 1);
+                      int val = Settings.Global.getInt(c.getContentResolver(), "boot_count", 1);
+                      return val >= 0 ? val : 1;
                   } catch (Throwable ignored) {
                       return 1;
                   }
@@ -175,7 +578,10 @@ jobs:
 
               private static Object buildValidWs1(ClassLoader cl, Context ctx) {
                   Class<?> ws1Class = XposedHelpers.findClassIfExists("ws1", cl);
-                  if (ws1Class == null) return null;
+                  if (ws1Class == null) {
+                      AwsLog.w("buildValidWs1: ws1 class not found");
+                      return null;
+                  }
                   long now = System.currentTimeMillis();
                   long future = now + TEN_YEARS_MS;
                   long monoNow = SystemClock.elapsedRealtime();
@@ -195,19 +601,23 @@ jobs:
                       XposedHelpers.setBooleanField(obj, "j", false);
                       return obj;
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] buildValidWs1 error: " + t);
+                      AwsLog.e("buildValidWs1 error", t);
                       return null;
                   }
               }
 
-              private static Object buildValidTs1(ClassLoader cl) {
+              private static Object buildValidTs1(ClassLoader cl, Context ctx) {
                   Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
-                  if (ts1Class == null) return null;
+                  if (ts1Class == null) {
+                      AwsLog.w("buildValidTs1: ts1 class not found");
+                      return null;
+                  }
                   long now = System.currentTimeMillis();
                   long start = now - 86400000L;
                   long future = now + TEN_YEARS_MS;
                   long monoNow = SystemClock.elapsedRealtime();
                   long monoFuture = monoNow + TEN_YEARS_MS;
+                  int boot = readBootCount(ctx);
                   try {
                       return XposedHelpers.newInstance(
                               ts1Class,
@@ -226,20 +636,21 @@ jobs:
                               1L,                    // m: featurePolicyVersion
                               monoNow,               // n: monotonicAnchorElapsedMs
                               monoFuture,            // o: monotonicDeadlineElapsedMs
-                              1                      // p: anchorBootCount
+                              boot                   // p: anchorBootCount
                       );
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] buildValidTs1 error: " + t);
+                      AwsLog.e("buildValidTs1 error", t);
                       return null;
                   }
               }
 
-              private static Object buildValidFt1(ClassLoader cl) {
+              private static Object buildValidFt1(ClassLoader cl, Context ctx) {
                   Class<?> ft1Class = XposedHelpers.findClassIfExists("ft1", cl);
                   if (ft1Class == null) return null;
                   long now = System.currentTimeMillis();
                   long start = now - 86400000L;
                   long future = now + TEN_YEARS_MS;
+                  int boot = readBootCount(ctx);
                   try {
                       Object fh3 = null;
                       Class<?> fh3Class = XposedHelpers.findClassIfExists("fh3", cl);
@@ -261,10 +672,24 @@ jobs:
                               1L,                        // k
                               1L,                        // l
                               future,                    // m
-                              1                          // n
+                              boot                       // n
                       );
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] buildValidFt1 error: " + t);
+                      AwsLog.e("buildValidFt1 error", t);
+                      return null;
+                  }
+              }
+
+              private static Object buildValidJt1(ClassLoader cl) {
+                  Class<?> jt1Class = XposedHelpers.findClassIfExists("jt1", cl);
+                  if (jt1Class == null) return null;
+                  long now = System.currentTimeMillis();
+                  long start = now - 86400000L;
+                  long future = now + TEN_YEARS_MS;
+                  try {
+                      return XposedHelpers.newInstance(jt1Class, start, future, "AWS Pro License", false);
+                  } catch (Throwable t) {
+                      AwsLog.e("buildValidJt1 error", t);
                       return null;
                   }
               }
@@ -277,8 +702,23 @@ jobs:
                           XposedHelpers.callMethod(stateFlow, "h", ts1);
                       }
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] pushTs1ToStateFlow error: " + t);
+                      AwsLog.e("pushTs1ToStateFlow error", t);
                   }
+              }
+
+              private static Context extractContextFromSs1(Object ss1Instance) {
+                  if (ss1Instance == null) return sAppContext;
+                  try {
+                      Object q5 = XposedHelpers.getObjectField(ss1Instance, "d");
+                      if (q5 != null) {
+                          Object ctx = XposedHelpers.getObjectField(q5, "b");
+                          if (ctx instanceof Context) {
+                              captureContext((Context) ctx);
+                              return (Context) ctx;
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+                  return sAppContext;
               }
 
               private static Object buildValidZe1(ClassLoader cl) {
@@ -288,17 +728,17 @@ jobs:
                   try {
                       return XposedHelpers.newInstance(
                               ze1Class,
-                              true,                      // trusted
-                              "",                        // certSha256Hex
-                              "",                        // contentDigestSummaryHex
-                              Collections.emptyList(),   // lineageCertSha256s
-                              "",                        // selfCodeHashHex
-                              Collections.emptyList(),   // reasonCodes
-                              now,                       // verifiedAtElapsedMs
-                              1L                         // elapsedVerifyMs
+                              true,
+                              "",
+                              "",
+                              Collections.emptyList(),
+                              "",
+                              Collections.emptyList(),
+                              now,
+                              1L
                       );
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] buildValidZe1 error: " + t);
+                      AwsLog.e("buildValidZe1 error", t);
                       return null;
                   }
               }
@@ -309,7 +749,7 @@ jobs:
                   try {
                       return XposedHelpers.newInstance(ny1Class, true, "");
                   } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] buildValidNy1 error: " + t);
+                      AwsLog.e("buildValidNy1 error", t);
                       return null;
                   }
               }
@@ -324,194 +764,367 @@ jobs:
                   }
               }
 
-              private static void installAwsHooks(final ClassLoader cl) {
-                  if (cl == null) return;
+              private static void installAwsHooks(final ClassLoader cl, final boolean isHostProcess) {
+                  if (cl == null) {
+                      AwsLog.w("installAwsHooks: null ClassLoader");
+                      return;
+                  }
+                  AwsLog.i("installAwsHooks start (isHostProcess=" + isHostProcess + ", cl=" + cl + ")");
 
                   final Class<?> sb0Class = XposedHelpers.findClassIfExists("sb0", cl);
+                  AwsLog.i("class sb0=" + (sb0Class != null));
 
                   // 1. Integrity / Signature check (rk)
-                  try {
-                      Class<?> rkClass = XposedHelpers.findClassIfExists("rk", cl);
-                      if (rkClass != null) {
+                  Class<?> rkClass = XposedHelpers.findClassIfExists("rk", cl);
+                  AwsLog.i("class rk=" + (rkClass != null));
+                  if (rkClass != null) {
+                      try {
                           XposedHelpers.findAndHookMethod(rkClass, "b", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
+                                  if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                      captureContext((Context) param.args[0]);
+                                  }
                                   param.setResult(Boolean.TRUE);
                               }
                           });
+                          AwsLog.i("hooked rk.b(Context)");
+                      } catch (Throwable t) {
+                          AwsLog.e("hook rk.b failed", t);
+                      }
+
+                      // IMPORTANT: rk.d(Context) returns false for net.jahez.awsaned.third and true for host (fleets).
+                      // Do NOT force rk.d to true in aws app, or LicenseKeepAliveService (rp1) will think it's in host!
+                      try {
                           XposedHelpers.findAndHookMethod(rkClass, "d", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
-                                  param.setResult(Boolean.TRUE);
+                                  if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                      Context ctx = (Context) param.args[0];
+                                      captureContext(ctx);
+                                      boolean result = !TARGET_AWS.equals(ctx.getPackageName());
+                                      param.setResult(result);
+                                  }
                               }
                           });
+                          AwsLog.i("hooked rk.d(Context)");
+                      } catch (Throwable t) {
+                          AwsLog.e("hook rk.d failed", t);
+                      }
+
+                      try {
                           XposedHelpers.findAndHookMethod(rkClass, "f", long.class, Context.class, boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
+                                  if (param.args != null && param.args.length > 1 && param.args[1] instanceof Context) {
+                                      captureContext((Context) param.args[1]);
+                                  }
                                   Object ze1 = buildValidZe1(cl);
                                   if (ze1 != null) param.setResult(ze1);
                               }
                           });
+                          AwsLog.i("hooked rk.f(long,Context,boolean)");
+                      } catch (Throwable t) {
+                          AwsLog.e("hook rk.f failed", t);
+                      }
+
+                      try {
                           XposedHelpers.findAndHookMethod(rkClass, "h", Context.class, boolean.class, boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
+                                  if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                      captureContext((Context) param.args[0]);
+                                  }
                                   Object ze1 = buildValidZe1(cl);
                                   if (ze1 != null) param.setResult(ze1);
                               }
                           });
-                          if (sb0Class != null) {
+                          AwsLog.i("hooked rk.h(Context,boolean,boolean)");
+                      } catch (Throwable t) {
+                          AwsLog.e("hook rk.h failed", t);
+                      }
+
+                      if (sb0Class != null) {
+                          try {
+                              // rk.c(Context, sb0) returns Boolean, NOT ze1!
                               XposedHelpers.findAndHookMethod(rkClass, "c", Context.class, sb0Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
-                                      Object ze1 = buildValidZe1(cl);
-                                      if (ze1 != null) param.setResult(ze1);
+                                      param.setResult(Boolean.TRUE);
                                   }
                               });
+                              AwsLog.i("hooked rk.c(Context,sb0)");
+                          } catch (Throwable t) {
+                              AwsLog.e("hook rk.c failed", t);
                           }
                       }
-                  } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] rk hooks failed: " + t);
                   }
 
                   // 2. License bridge (bt1)
-                  try {
-                      final Class<?> bt1Class = XposedHelpers.findClassIfExists("bt1", cl);
-                      if (bt1Class != null) {
+                  Class<?> bt1Class = XposedHelpers.findClassIfExists("bt1", cl);
+                  AwsLog.i("class bt1=" + (bt1Class != null));
+                  if (bt1Class != null) {
+                      try {
                           XposedHelpers.findAndHookMethod(bt1Class, "j", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(Boolean.TRUE);
                               }
                           });
+                          AwsLog.i("hooked bt1.j");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.j failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(bt1Class, "k", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(Boolean.TRUE);
                               }
                           });
+                          AwsLog.i("hooked bt1.k");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.k failed", t); }
+
+                      try {
+                          XposedHelpers.findAndHookMethod(bt1Class, "l", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          AwsLog.i("hooked bt1.l");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.l failed", t); }
+
+                      try {
+                          XposedHelpers.findAndHookMethod(bt1Class, "m", Context.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  param.setResult(Boolean.TRUE);
+                              }
+                          });
+                          AwsLog.i("hooked bt1.m");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.m failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(bt1Class, "e", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(System.currentTimeMillis() + TEN_YEARS_MS);
                               }
                           });
+                          AwsLog.i("hooked bt1.e");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.e failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(bt1Class, "i", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(allowedFeatures());
                               }
                           });
+                          AwsLog.i("hooked bt1.i");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.i failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(bt1Class, "r", Context.class, boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   Context ctx = (Context) param.args[0];
+                                  captureContext(ctx);
                                   Object ws1 = buildValidWs1(cl, ctx);
                                   if (ws1 != null) {
                                       param.setResult(ws1);
                                   }
                               }
                           });
-                      }
-                  } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] bt1 hooks failed: " + t);
+                          AwsLog.i("hooked bt1.r");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.r failed", t); }
+
+                      try {
+                          XposedHelpers.findAndHookMethod(bt1Class, "p", Context.class, String.class, String.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  String key = (param.args != null && param.args.length > 1) ? String.valueOf(param.args[1]) : "";
+                                  if ("license_active".equals(key) || "module_enabled".equals(key)) {
+                                      param.setResult("true");
+                                  }
+                              }
+                          });
+                          AwsLog.i("hooked bt1.p");
+                      } catch (Throwable t) { AwsLog.e("hook bt1.p failed", t); }
                   }
 
                   // 3. Stored session validity (lm3.a)
-                  try {
-                      Class<?> lm3Class = XposedHelpers.findClassIfExists("lm3", cl);
-                      if (lm3Class != null) {
+                  Class<?> lm3Class = XposedHelpers.findClassIfExists("lm3", cl);
+                  AwsLog.i("class lm3=" + (lm3Class != null));
+                  if (lm3Class != null) {
+                      try {
                           XposedHelpers.findAndHookMethod(lm3Class, "a", new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(Boolean.TRUE);
                               }
                           });
-                      }
-                  } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] lm3.a hook failed: " + t);
+                          AwsLog.i("hooked lm3.a");
+                      } catch (Throwable t) { AwsLog.e("hook lm3.a failed", t); }
                   }
 
-                  // 4. License session manager (ss1) + MutableStateFlow (x)
-                  try {
-                      Class<?> ss1Class = XposedHelpers.findClassIfExists("ss1", cl);
-                      Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
-                      if (ss1Class != null) {
-                          Class<?> cp1Class = XposedHelpers.findClassIfExists("cp1", cl);
-                          Class<?> nq0Class = XposedHelpers.findClassIfExists("nq0", cl);
-                          Class<?> ca4Class = XposedHelpers.findClassIfExists("ca4", cl);
-                          Class<?> q5Class = XposedHelpers.findClassIfExists("q5", cl);
-                          if (cp1Class != null && nq0Class != null && ca4Class != null && q5Class != null) {
-                              XposedHelpers.findAndHookConstructor(ss1Class, cp1Class, nq0Class, ca4Class, q5Class, new XC_MethodHook() {
-                                  @Override
-                                  protected void afterHookedMethod(MethodHookParam param) {
-                                      Object ts1 = buildValidTs1(cl);
-                                      pushTs1ToStateFlow(param.thisObject, ts1);
-                                  }
-                              });
-                          }
-                          XposedHelpers.findAndHookMethod(ss1Class, "f", new XC_MethodHook() {
+                  // 4. LicenseKeepAliveService helper (rp1.a)
+                  Class<?> rp1Class = XposedHelpers.findClassIfExists("rp1", cl);
+                  if (rp1Class != null) {
+                      try {
+                          XposedHelpers.findAndHookMethod(rp1Class, "a", Context.class, Boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
-                                  Object ts1 = buildValidTs1(cl);
-                                  if (ts1 != null) {
-                                      pushTs1ToStateFlow(param.thisObject, ts1);
-                                      param.setResult(ts1);
+                                  if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                      Context ctx = (Context) param.args[0];
+                                      if (TARGET_AWS.equals(ctx.getPackageName())) {
+                                          param.setResult(Boolean.TRUE);
+                                      }
                                   }
                               }
                           });
-                          if (ts1Class != null) {
+                          AwsLog.i("hooked rp1.a");
+                      } catch (Throwable t) { AwsLog.e("hook rp1.a failed", t); }
+                  }
+
+                  // 5. License session manager (ss1) + MutableStateFlow (x)
+                  Class<?> ss1Class = XposedHelpers.findClassIfExists("ss1", cl);
+                  Class<?> ts1Class = XposedHelpers.findClassIfExists("ts1", cl);
+                  AwsLog.i("class ss1=" + (ss1Class != null) + ", ts1=" + (ts1Class != null));
+                  if (ss1Class != null) {
+                      Class<?> cp1Class = XposedHelpers.findClassIfExists("cp1", cl);
+                      Class<?> nq0Class = XposedHelpers.findClassIfExists("nq0", cl);
+                      Class<?> ca4Class = XposedHelpers.findClassIfExists("ca4", cl);
+                      Class<?> q5Class = XposedHelpers.findClassIfExists("q5", cl);
+                      if (cp1Class != null && nq0Class != null && ca4Class != null && q5Class != null) {
+                          try {
+                              XposedHelpers.findAndHookConstructor(ss1Class, cp1Class, nq0Class, ca4Class, q5Class, new XC_MethodHook() {
+                                  @Override
+                                  protected void afterHookedMethod(MethodHookParam param) {
+                                      Context ctx = extractContextFromSs1(param.thisObject);
+                                      Object ts1 = buildValidTs1(cl, ctx);
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                      AwsLog.i("ss1.<init> -> pushed valid ts1");
+                                  }
+                              });
+                              AwsLog.i("hooked ss1.<init>");
+                          } catch (Throwable t) { AwsLog.e("hook ss1.<init> failed", t); }
+                      }
+
+                      try {
+                          XposedHelpers.findAndHookMethod(ss1Class, "f", new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Context ctx = extractContextFromSs1(param.thisObject);
+                                  Object ts1 = buildValidTs1(cl, ctx);
+                                  if (ts1 != null) {
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                      param.setResult(ts1);
+                                      AwsLog.i("ss1.f() -> returned valid ts1");
+                                  }
+                              }
+                          });
+                          AwsLog.i("hooked ss1.f");
+                      } catch (Throwable t) { AwsLog.e("hook ss1.f failed", t); }
+
+                      if (ts1Class != null) {
+                          try {
                               XposedHelpers.findAndHookMethod(ss1Class, "m", ts1Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
                                       param.setResult(Boolean.TRUE);
                                   }
                               });
-                          }
+                              AwsLog.i("hooked ss1.m");
+                          } catch (Throwable t) { AwsLog.e("hook ss1.m failed", t); }
+                      }
+
+                      try {
                           XposedHelpers.findAndHookMethod(ss1Class, "w", boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
                                   param.setResult(Boolean.TRUE);
                               }
                           });
+                          AwsLog.i("hooked ss1.w");
+                      } catch (Throwable t) { AwsLog.e("hook ss1.w failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(ss1Class, "s", boolean.class, String.class, boolean.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
-                                  Object ts1 = buildValidTs1(cl);
+                                  String reason = (param.args != null && param.args.length > 1) ? String.valueOf(param.args[1]) : "";
+                                  AwsLog.w("ss1.s intercepted (blocked lock, reason=" + reason + ")");
+                                  Context ctx = extractContextFromSs1(param.thisObject);
+                                  Object ts1 = buildValidTs1(cl, ctx);
                                   if (ts1 != null) {
                                       pushTs1ToStateFlow(param.thisObject, ts1);
                                       param.setResult(ts1);
                                   }
                               }
                           });
+                          AwsLog.i("hooked ss1.s");
+                      } catch (Throwable t) { AwsLog.e("hook ss1.s failed", t); }
+
+                      try {
                           XposedHelpers.findAndHookMethod(ss1Class, "j", new XC_MethodHook() {
                               @Override
                               protected void afterHookedMethod(MethodHookParam param) {
                                   if (param.getResult() == null) {
-                                      Object ft1 = buildValidFt1(cl);
+                                      Context ctx = extractContextFromSs1(param.thisObject);
+                                      Object ft1 = buildValidFt1(cl, ctx);
                                       if (ft1 != null) {
                                           param.setResult(ft1);
                                       }
                                   }
                               }
                           });
-                          if (sb0Class != null) {
-                              XC_MethodHook ts1SuspendHook = new XC_MethodHook() {
+                          AwsLog.i("hooked ss1.j");
+                      } catch (Throwable t) { AwsLog.e("hook ss1.j failed", t); }
+
+                      if (sb0Class != null) {
+                          XC_MethodHook ts1SuspendHook = new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Context ctx = extractContextFromSs1(param.thisObject);
+                                  Object ts1 = buildValidTs1(cl, ctx);
+                                  if (ts1 != null) {
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                      param.setResult(ts1);
+                                      AwsLog.i("ss1." + param.method.getName() + "() -> returned valid ts1");
+                                  }
+                              }
+                          };
+                          for (String mName : new String[]{"q", "r", "e"}) {
+                              try {
+                                  XposedHelpers.findAndHookMethod(ss1Class, mName, boolean.class, sb0Class, ts1SuspendHook);
+                                  AwsLog.i("hooked ss1." + mName);
+                              } catch (Throwable t) { AwsLog.e("hook ss1." + mName + " failed", t); }
+                          }
+
+                          try {
+                              XposedHelpers.findAndHookMethod(ss1Class, "n", String.class, sb0Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
-                                      Object ts1 = buildValidTs1(cl);
-                                      if (ts1 != null) {
-                                          pushTs1ToStateFlow(param.thisObject, ts1);
-                                          param.setResult(ts1);
+                                      Context ctx = extractContextFromSs1(param.thisObject);
+                                      Object ts1 = buildValidTs1(cl, ctx);
+                                      pushTs1ToStateFlow(param.thisObject, ts1);
+                                      Object jt1 = buildValidJt1(cl);
+                                      if (jt1 != null) {
+                                          param.setResult(jt1);
+                                          AwsLog.i("ss1.n(key) -> returned Valid jt1");
                                       }
                                   }
-                              };
-                              XposedHelpers.findAndHookMethod(ss1Class, "q", boolean.class, sb0Class, ts1SuspendHook);
-                              XposedHelpers.findAndHookMethod(ss1Class, "r", boolean.class, sb0Class, ts1SuspendHook);
-                              XposedHelpers.findAndHookMethod(ss1Class, "e", boolean.class, sb0Class, ts1SuspendHook);
+                              });
+                              AwsLog.i("hooked ss1.n");
+                          } catch (Throwable t) { AwsLog.e("hook ss1.n failed", t); }
+
+                          try {
                               XposedHelpers.findAndHookMethod(ss1Class, "o", sb0Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
-                                      Object ts1 = buildValidTs1(cl);
+                                      Context ctx = extractContextFromSs1(param.thisObject);
+                                      Object ts1 = buildValidTs1(cl, ctx);
                                       pushTs1ToStateFlow(param.thisObject, ts1);
                                       Object ny1 = buildValidNy1(cl);
                                       if (ny1 != null) {
@@ -519,6 +1132,10 @@ jobs:
                                       }
                                   }
                               });
+                              AwsLog.i("hooked ss1.o");
+                          } catch (Throwable t) { AwsLog.e("hook ss1.o failed", t); }
+
+                          try {
                               XposedHelpers.findAndHookMethod(ss1Class, "h", long.class, sb0Class, new XC_MethodHook() {
                                   @Override
                                   protected void beforeHookedMethod(MethodHookParam param) {
@@ -528,11 +1145,52 @@ jobs:
                                       }
                                   }
                               });
-                          }
+                              AwsLog.i("hooked ss1.h");
+                          } catch (Throwable t) { AwsLog.e("hook ss1.h failed", t); }
                       }
-                  } catch (Throwable t) {
-                      XposedBridge.log("[AwsLicenseFix] ss1 hooks failed: " + t);
                   }
+
+                  // 6. UI License Key Validator (op.d)
+                  Class<?> opClass = XposedHelpers.findClassIfExists("op", cl);
+                  Class<?> vt1Class = XposedHelpers.findClassIfExists("vt1", cl);
+                  if (opClass != null && vt1Class != null) {
+                      try {
+                          XposedHelpers.findAndHookMethod(opClass, "d", String.class, vt1Class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  Object jt1 = buildValidJt1(cl);
+                                  if (jt1 != null) {
+                                      param.setResult(jt1);
+                                      AwsLog.i("op.d(key) -> returned Valid jt1");
+                                  }
+                              }
+                          });
+                          AwsLog.i("hooked op.d");
+                      } catch (Throwable t) { AwsLog.e("hook op.d failed", t); }
+                  }
+
+                  // 7. Diagnostic logging on UI ViewModel (wt1)
+                  Class<?> wt1Class = XposedHelpers.findClassIfExists("wt1", cl);
+                  AwsLog.i("class wt1=" + (wt1Class != null));
+                  if (wt1Class != null) {
+                      try {
+                          XposedHelpers.findAndHookConstructor(wt1Class, Application.class, new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                      captureContext((Context) param.args[0]);
+                                  }
+                                  Object jField = XposedHelpers.getObjectField(param.thisObject, "j");
+                                  Object fField = XposedHelpers.getObjectField(param.thisObject, "f");
+                                  AwsLog.i("wt1.<init> done: uiState=" + (jField != null ? jField.getClass().getSimpleName() : "null")
+                                          + ", snapshot=" + fField);
+                              }
+                          });
+                          AwsLog.i("hooked wt1.<init>");
+                      } catch (Throwable t) { AwsLog.e("hook wt1.<init> failed", t); }
+                  }
+
+                  AwsLog.i("installAwsHooks completed");
               }
 
               @Override
@@ -540,13 +1198,32 @@ jobs:
                   if (lpparam == null || lpparam.packageName == null) return;
 
                   if (TARGET_AWS.equals(lpparam.packageName)) {
-                      installAwsHooks(lpparam.classLoader);
+                      AwsLog.setProcessTag("aws");
+                      AwsLog.i("handleLoadPackage: " + lpparam.packageName + " (proc=" + lpparam.processName + ")");
+                      try {
+                          XposedHelpers.findAndHookMethod(
+                                  Application.class,
+                                  "attach",
+                                  Context.class,
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void afterHookedMethod(MethodHookParam param) {
+                                          if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                                              captureContext((Context) param.args[0]);
+                                              AwsLog.i("Application.attach captured context");
+                                          }
+                                      }
+                                  });
+                      } catch (Throwable t) {
+                          AwsLog.e("hook Application.attach failed", t);
+                      }
+                      installAwsHooks(lpparam.classLoader, false);
                       return;
                   }
 
                   if (TARGET_FLEETS.equals(lpparam.packageName)) {
-                      // Hook ContextImpl.createPackageContext so when aws.apk's XposedInit loads
-                      // net.jahez.awsaned.third inside net.jahez.fleets, we also hook its ClassLoader.
+                      AwsLog.setProcessTag("fleets");
+                      AwsLog.i("handleLoadPackage: " + lpparam.packageName + " (proc=" + lpparam.processName + ")");
                       try {
                           XposedHelpers.findAndHookMethod(
                                   "android.app.ContextImpl",
@@ -561,13 +1238,17 @@ jobs:
                                                   && TARGET_AWS.equals(param.args[0])) {
                                               Object res = param.getResult();
                                               if (res instanceof Context) {
-                                                  installAwsHooks(((Context) res).getClassLoader());
+                                                  Context awsCtx = (Context) res;
+                                                  captureContext(awsCtx);
+                                                  AwsLog.i("createPackageContext(aws) -> installing hooks in host");
+                                                  installAwsHooks(awsCtx.getClassLoader(), true);
                                               }
                                           }
                                       }
                                   });
+                          AwsLog.i("hooked ContextImpl.createPackageContext");
                       } catch (Throwable t) {
-                          XposedBridge.log("[AwsLicenseFix] createPackageContext hook failed: " + t);
+                          AwsLog.e("createPackageContext hook failed", t);
                       }
                   }
               }
@@ -598,7 +1279,7 @@ jobs:
             -bootclasspath "$PLATFORM/android.jar" \
             -cp build/stubs_classes \
             -d build/classes \
-            src/org/fixkeygen/awslicensefix/AwsLicenseHook.java
+            $(find src -name '*.java')
 
           "$BUILD_TOOLS/d8" \
             --lib "$PLATFORM/android.jar" \
