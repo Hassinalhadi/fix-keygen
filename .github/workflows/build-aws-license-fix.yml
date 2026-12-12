@@ -33,8 +33,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="org.fixkeygen.awslicensefix"
-              android:versionCode="4"
-              android:versionName="2.2">
+              android:versionCode="5"
+              android:versionName="2.3">
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
               <queries>
                   <package android:name="net.jahez.awsaned.third" />
@@ -437,7 +437,7 @@ jobs:
                           sb.append("=== AWS License Fix Diagnostics ===\n");
                           sb.append(getPkgInfo("net.jahez.awsaned.third")).append('\n');
                           sb.append(getPkgInfo("net.jahez.fleets")).append('\n');
-                          sb.append("Module: org.fixkeygen.awslicensefix v2.2\n\n");
+                          sb.append("Module: org.fixkeygen.awslicensefix v2.3\n\n");
 
                           sb.append("=== 1. File Logs (Root / Shared) ===\n");
                           String fileLogs = runCommand(true,
@@ -520,14 +520,18 @@ jobs:
           cat << 'EOF' > src/org/fixkeygen/awslicensefix/AwsLicenseHook.java
           package org.fixkeygen.awslicensefix;
 
+          import android.app.Activity;
           import android.app.Application;
           import android.content.Context;
+          import android.database.ContentObserver;
+          import android.net.Uri;
           import android.os.SystemClock;
           import android.provider.Settings;
 
           import java.util.Collections;
           import java.util.HashSet;
           import java.util.Set;
+          import java.util.WeakHashMap;
 
           import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
@@ -539,6 +543,9 @@ jobs:
               private static final String TARGET_FLEETS = "net.jahez.fleets";
               private static final long TEN_YEARS_MS = 3650L * 86400000L;
               private static volatile Context sAppContext;
+              private static final Set<ClassLoader> sHookedClassLoaders =
+                      Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
+              private static volatile boolean sLoggedHostBt1K = false;
 
               private static Set<String> allowedFeatures() {
                   Set<String> set = new HashSet<String>();
@@ -776,6 +783,12 @@ jobs:
                       AwsLog.w("installAwsHooks: null ClassLoader");
                       return;
                   }
+                  synchronized (sHookedClassLoaders) {
+                      if (sHookedClassLoaders.contains(cl)) {
+                          return;
+                      }
+                      sHookedClassLoaders.add(cl);
+                  }
                   AwsLog.i("installAwsHooks start (isHostProcess=" + isHostProcess + ", cl=" + cl + ")");
 
                   final Class<?> sb0Class = XposedHelpers.findClassIfExists("sb0", cl);
@@ -882,6 +895,10 @@ jobs:
                           XposedHelpers.findAndHookMethod(bt1Class, "k", Context.class, new XC_MethodHook() {
                               @Override
                               protected void beforeHookedMethod(MethodHookParam param) {
+                                  if (isHostProcess && !sLoggedHostBt1K) {
+                                      sLoggedHostBt1K = true;
+                                      AwsLog.i("bt1.k(host) -> returned true");
+                                  }
                                   param.setResult(Boolean.TRUE);
                               }
                           });
@@ -1194,6 +1211,28 @@ jobs:
                       } catch (Throwable t) { AwsLog.e("hook wt1.<init> failed", t); }
                   }
 
+                  if (isHostProcess) {
+                      Class<?> hookBaseClass = XposedHelpers.findClassIfExists("net.jahez.awsaned.third.xposed.hooks.d", cl);
+                      if (hookBaseClass != null) {
+                          try {
+                              XposedHelpers.findAndHookMethod(hookBaseClass, "t", Activity.class, String.class, new XC_MethodHook() {
+                                  @Override
+                                  protected void beforeHookedMethod(MethodHookParam param) {
+                                      Activity act = (param.args != null && param.args.length > 0 && param.args[0] instanceof Activity)
+                                              ? (Activity) param.args[0] : null;
+                                      String src = (param.args != null && param.args.length > 1) ? String.valueOf(param.args[1]) : "";
+                                      Object modCtx = XposedHelpers.getObjectField(param.thisObject, "h");
+                                      Object contentView = (act != null) ? act.findViewById(android.R.id.content) : null;
+                                      AwsLog.i("d.t(" + (act != null ? act.getClass().getSimpleName() : "null")
+                                              + ", " + src + ") modCtx=" + (modCtx != null)
+                                              + ", content=" + (contentView != null));
+                                  }
+                              });
+                              AwsLog.i("hooked hooks.d.t");
+                          } catch (Throwable t) { AwsLog.e("hook hooks.d.t failed", t); }
+                      }
+                  }
+
                   AwsLog.i("installAwsHooks completed");
               }
 
@@ -1202,7 +1241,7 @@ jobs:
                   if (lpparam == null || lpparam.packageName == null) return;
 
                   if (TARGET_AWS.equals(lpparam.packageName)) {
-                      AwsLog.setProcessTag("aws");
+                      AwsLog.setProcessTag(TARGET_FLEETS.equals(lpparam.processName) ? "fleets" : "aws");
                       AwsLog.i("handleLoadPackage: " + lpparam.packageName + " (proc=" + lpparam.processName + ")");
                       try {
                           XposedHelpers.findAndHookMethod(
@@ -1294,6 +1333,62 @@ jobs:
                           AwsLog.i("hooked ContextImpl.createPackageContext");
                       } catch (Throwable t) {
                           AwsLog.e("createPackageContext hook failed", t);
+                      }
+
+                      // Hook module's actual LSPosed ClassLoader (CL_module) via registerContentObserver / registerActivityLifecycleCallbacks
+                      try {
+                          XposedHelpers.findAndHookMethod(
+                                  "android.content.ContentResolver",
+                                  lpparam.classLoader,
+                                  "registerContentObserver",
+                                  Uri.class,
+                                  boolean.class,
+                                  ContentObserver.class,
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          if (param.args != null && param.args.length >= 3
+                                                  && param.args[0] instanceof Uri
+                                                  && param.args[2] != null) {
+                                              String uriStr = param.args[0].toString();
+                                              if (uriStr.contains(TARGET_AWS)) {
+                                                  ClassLoader modCl = param.args[2].getClass().getClassLoader();
+                                                  if (modCl != null) {
+                                                      AwsLog.i("registerContentObserver(aws) -> hooking module CL");
+                                                      installAwsHooks(modCl, true);
+                                                  }
+                                              }
+                                          }
+                                      }
+                                  });
+                          AwsLog.i("hooked ContentResolver.registerContentObserver");
+                      } catch (Throwable t) {
+                          AwsLog.e("registerContentObserver hook failed", t);
+                      }
+
+                      try {
+                          XposedHelpers.findAndHookMethod(
+                                  Application.class,
+                                  "registerActivityLifecycleCallbacks",
+                                  Application.ActivityLifecycleCallbacks.class,
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          if (param.args != null && param.args.length > 0 && param.args[0] != null) {
+                                              String clsName = param.args[0].getClass().getName();
+                                              if (clsName.startsWith(TARGET_AWS + ".")) {
+                                                  ClassLoader modCl = param.args[0].getClass().getClassLoader();
+                                                  if (modCl != null) {
+                                                      AwsLog.i("registerActivityLifecycleCallbacks(" + clsName + ") -> hooking module CL");
+                                                      installAwsHooks(modCl, true);
+                                                  }
+                                              }
+                                          }
+                                      }
+                                  });
+                          AwsLog.i("hooked Application.registerActivityLifecycleCallbacks");
+                      } catch (Throwable t) {
+                          AwsLog.e("registerActivityLifecycleCallbacks hook failed", t);
                       }
                   }
               }
