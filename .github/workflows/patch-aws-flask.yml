@@ -1,4 +1,4 @@
-name: Patch aws.apk (Flask PK Panel + Frida Gadget Crash Fix)
+name: Patch aws.apk (Flask PK Panel + Frida Gadget 17.17.0 Crash Fix)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
       frida_version:
         description: 'Frida Gadget version'
         required: false
-        default: '16.5.9'
+        default: '17.17.0'
   push:
     paths:
       - 'aws.apk'
@@ -47,7 +47,7 @@ jobs:
       - name: Download smali, baksmali, and Frida Gadget (arm64-v8a)
         run: |
           FRIDA_VER="${{ github.event.inputs.frida_version }}"
-          if [ -z "$FRIDA_VER" ]; then FRIDA_VER="16.5.9"; fi
+          if [ -z "$FRIDA_VER" ]; then FRIDA_VER="17.17.0"; fi
 
           curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
           curl -fsSL -o smali.jar https://bitbucket.org/JesusFreke/smali/downloads/smali-2.5.2.jar
@@ -58,7 +58,7 @@ jobs:
           xz -d -f build/frida-gadget.so.xz
           mv build/frida-gadget.so build/frida/lib/arm64-v8a/libfrida-gadget.so
 
-      - name: Create Frida Gadget Config & Anti-Crash Script
+      - name: Create Frida Gadget Config & Lightweight Native Anti-Kill Script
         run: |
           cat << 'EOF' > build/frida/lib/arm64-v8a/libfrida-gadget.config.so
           {
@@ -77,24 +77,11 @@ jobs:
               console.log('[AwsFridaFix] ' + msg);
           }
 
-          // 1. Native hooks (before libstub.so / libframe_pipeline.so trigger kill/abort)
+          // Lightweight native-only anti-kill hooks (does not block ART / Java.perform at <clinit>)
           (function installNativeHooks() {
               try {
                   var libc = Process.findModuleByName('libc.so');
                   if (!libc) return;
-
-                  ['abort', 'exit', '_exit'].forEach(function (fnName) {
-                      var addr = libc.findExportByName(fnName);
-                      if (addr) {
-                          Interceptor.replace(addr, new NativeCallback(function () {
-                              log('Blocked native ' + fnName + '()! Backtrace:\n' +
-                                  Thread.backtrace(this.context, Backtracer.ACCURATE)
-                                      .map(DebugSymbol.fromAddress).join('\n'));
-                              // Sleep current worker thread instead of crashing whole process if not main
-                              Thread.sleep(86400);
-                          }, 'void', []));
-                      }
-                  });
 
                   var killAddr = libc.findExportByName('kill');
                   if (killAddr) {
@@ -107,73 +94,12 @@ jobs:
                           return origKill(pid, sig);
                       }, 'int', ['int', 'int']));
                   }
+
+                  log('Lightweight native anti-kill hooks installed.');
               } catch (e) {
                   log('Native hook error: ' + e);
               }
           })();
-
-          // 2. Java hooks (run as soon as ART/JavaVM is ready)
-          if (Java.available) {
-              Java.perform(function () {
-                  // Neutralize Java-level process kills
-                  try {
-                      var ProcessCls = Java.use('android.os.Process');
-                      ProcessCls.killProcess.implementation = function (pid) {
-                          log('Blocked Process.killProcess(' + pid + ')');
-                      };
-                  } catch (e) {}
-
-                  try {
-                      var SystemCls = Java.use('java.lang.System');
-                      SystemCls.exit.implementation = function (code) {
-                          log('Blocked System.exit(' + code + ')');
-                      };
-                  } catch (e) {}
-
-                  try {
-                      var RuntimeCls = Java.use('java.lang.Runtime');
-                      RuntimeCls.halt.implementation = function (code) {
-                          log('Blocked Runtime.halt(' + code + ')');
-                      };
-                  } catch (e) {}
-
-                  try {
-                      var ActivityCls = Java.use('android.app.Activity');
-                      ActivityCls.finishAndRemoveTask.implementation = function () {
-                          log('Blocked finishAndRemoveTask() on ' + this.getClass().getName());
-                      };
-                  } catch (e) {}
-
-                  // Neutralize FramePipelineBridge native crash trigger
-                  try {
-                      var Bridge = Java.use('net.jahez.awsaned.third.ui.render.FramePipelineBridge');
-                      Bridge.k.implementation = function () {
-                          log('Bypassed FramePipelineBridge.k()');
-                      };
-                  } catch (e) {}
-
-                  // Log uncaught Java exceptions instead of silent crash
-                  try {
-                      var ThreadCls = Java.use('java.lang.Thread');
-                      var defaultHandler = ThreadCls.getDefaultUncaughtExceptionHandler();
-                      var Handler = Java.registerClass({
-                          name: 'org.awspro.license.FridaCrashLogger',
-                          implements: [Java.use('java.lang.Thread$UncaughtExceptionHandler')],
-                          methods: {
-                              uncaughtException: function (t, ex) {
-                                  log('Uncaught Java exception on thread ' + t.getName() + ': ' + ex.toString());
-                                  if (defaultHandler) {
-                                      defaultHandler.uncaughtException(t, ex);
-                                  }
-                              }
-                          }
-                      });
-                      ThreadCls.setDefaultUncaughtExceptionHandler(Handler.$new());
-                  } catch (e) {}
-
-                  log('Java anti-crash hooks installed.');
-              });
-          }
           EOF
 
       - name: Disassemble aws.apk classes.dex
@@ -714,7 +640,7 @@ jobs:
           mkdir -p build/dex_smali/org/awspro/license
           cp -r build/client_smali/org/awspro/license/* build/dex_smali/org/awspro/license/
 
-      - name: Patch EntryPoint (load frida-gadget before stub) & Smali classes
+      - name: Patch EntryPoint, FramePipelineBridge, & Smali classes
         run: |
           python3 - << 'PYEOF'
           import os, re
@@ -736,7 +662,7 @@ jobs:
                   f.write(updated)
               print(f"Patched {filepath} :: {sig_pattern}")
 
-          # 0. Load frida-gadget BEFORE libstub.so in np/dcc/protect/EntryPoint.<clinit>
+          # 0. Load frida-gadget (17.17.0) BEFORE libstub.so in np/dcc/protect/EntryPoint.<clinit>
           ep_path = os.path.join(SMALI_ROOT, "np", "dcc", "protect", "EntryPoint.smali")
           replace_method(ep_path, r"constructor <clinit>\(\)V", """
               .registers 3
@@ -746,6 +672,20 @@ jobs:
               invoke-static {v2}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
               return-void
           """)
+
+          # 0b. Neutralize FramePipelineBridge.k() directly in Smali (remove native flag)
+          fpb_path = os.path.join(SMALI_ROOT, "net", "jahez", "awsaned", "third", "ui", "render", "FramePipelineBridge.smali")
+          with open(fpb_path, "r", encoding="utf-8") as f:
+              fpb_content = f.read()
+          fpb_content = re.sub(
+              r"\.method public static final native k\(\)V.*?\.end method",
+              ".method public static final k()V\n    .registers 0\n    return-void\n.end method",
+              fpb_content,
+              flags=re.DOTALL
+          )
+          with open(fpb_path, "w", encoding="utf-8") as f:
+              f.write(fpb_content)
+          print(f"Patched {fpb_path} :: k()V")
 
           # 1. Patch rk.smali (including rk.g killProcess & rk.i tamper guard!)
           rk_path = os.path.join(SMALI_ROOT, "rk.smali")
