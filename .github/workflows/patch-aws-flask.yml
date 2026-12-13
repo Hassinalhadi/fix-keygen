@@ -299,7 +299,6 @@ jobs:
                       saveState(c, token, true, exp, msg);
                       return true;
                   } catch (Throwable ignored) {
-                      // Temporary offline grace if local expiry is still valid
                       boolean stillValid = cachedExp > System.currentTimeMillis();
                       syncToProvider(c, stillValid, cachedExp);
                       return stillValid;
@@ -550,6 +549,7 @@ jobs:
             build/client_java/org/awspro/license/FlaskLicenseClient.java
 
           "$BUILD_TOOLS/d8" \
+            --min-api 24 \
             --lib "$PLATFORM/android.jar" \
             --output build/client_dex \
             $(find build/client_classes -name '*.class')
@@ -561,7 +561,7 @@ jobs:
       - name: Patch aws.apk Smali classes for Flask PK Panel
         run: |
           python3 - << 'PYEOF'
-          import os, re, sys
+          import os, re
 
           SMALI_ROOT = "build/dex_smali"
 
@@ -580,7 +580,7 @@ jobs:
                   f.write(updated)
               print(f"Patched {filepath} :: {sig_pattern}")
 
-          # 1. Patch rk.smali (integrity / signature check bypass for re-signed APK)
+          # 1. Patch rk.smali (including rk.g killProcess & rk.i tamper guard!)
           rk_path = os.path.join(SMALI_ROOT, "rk.smali")
           replace_method(rk_path, r"b\(Landroid/content/Context;\)Z", """
               .locals 1
@@ -593,6 +593,16 @@ jobs:
               invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->isHostPackage(Landroid/content/Context;)Z
               move-result v0
               return v0
+          """)
+          replace_method(rk_path, r"g\(Lnet/jahez/awsaned/third/app/App;\)V", """
+              .locals 0
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->captureContext(Landroid/content/Context;)V
+              return-void
+          """)
+          replace_method(rk_path, r"i\(Landroid/content/Context;Z\)V", """
+              .locals 0
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->captureContext(Landroid/content/Context;)V
+              return-void
           """)
           replace_method(rk_path, r"c\(Landroid/content/Context;Lsb0;\)Ljava/lang/Object;", """
               .locals 1
