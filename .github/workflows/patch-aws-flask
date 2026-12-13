@@ -1,0 +1,729 @@
+name: Patch aws.apk (Flask PK Panel - aws pk key)
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Flask Server URL (e.g. https://your-app.onrender.com)'
+        required: false
+        default: ''
+  push:
+    paths:
+      - 'aws.apk'
+      - '.github/workflows/patch-aws-flask.yml'
+
+jobs:
+  patch-aws:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Resolve Flask Server URL
+        id: cfg
+        run: |
+          URL="${{ github.event.inputs.server_url }}"
+          if [ -z "$URL" ]; then
+            URL="${{ vars.FLASK_SERVER_URL }}"
+          fi
+          if [ -z "$URL" ]; then
+            URL="https://YOUR-FLASK-SERVER.onrender.com"
+          fi
+          URL="${URL%/}"
+          echo "SERVER_URL=$URL" >> "$GITHUB_ENV"
+          echo "Using Flask Server URL: $URL"
+
+      - name: Download smali and baksmali
+        run: |
+          curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
+          curl -fsSL -o smali.jar https://bitbucket.org/JesusFreke/smali/downloads/smali-2.5.2.jar
+
+      - name: Disassemble aws.apk classes.dex
+        run: |
+          mkdir -p build/dex_smali
+          unzip -j -o aws.apk classes.dex -d build
+          java -jar baksmali.jar d build/classes.dex -o build/dex_smali
+
+      - name: Build FlaskLicenseClient -> dex -> smali
+        run: |
+          mkdir -p build/client_java/org/awspro/license build/client_classes build/client_dex build/client_smali
+
+          cat << 'EOF' > build/client_java/org/awspro/license/FlaskLicenseClient.java
+          package org.awspro.license;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.provider.Settings;
+
+          import org.json.JSONObject;
+
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.lang.reflect.Constructor;
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Method;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Collections;
+          import java.util.HashSet;
+          import java.util.Set;
+
+          public final class FlaskLicenseClient {
+              private static final String SERVER_URL = "__FLASK_SERVER_URL__";
+              private static final String TARGET_AWS = "net.jahez.awsaned.third";
+              private static final String TARGET_FLEETS = "net.jahez.fleets";
+              private static final String PREFS_NAME = "aws_flask_license";
+              private static final long VERIFY_INTERVAL_MS = 5L * 60L * 1000L;
+              private static volatile Context sAppContext;
+              private static volatile boolean sBgVerifyRunning = false;
+
+              private FlaskLicenseClient() {}
+
+              public static void captureContext(Context ctx) {
+                  if (ctx != null && sAppContext == null) {
+                      Context app = ctx.getApplicationContext();
+                      sAppContext = (app != null) ? app : ctx;
+                  }
+              }
+
+              public static boolean isHostPackage(Context ctx) {
+                  captureContext(ctx);
+                  if (ctx == null) return false;
+                  return !TARGET_AWS.equals(ctx.getPackageName());
+              }
+
+              private static Context resolveContext(Context ctx) {
+                  captureContext(ctx);
+                  return (ctx != null) ? ctx : sAppContext;
+              }
+
+              private static Context extractContextFromSs1(Object ss1Obj) {
+                  if (ss1Obj != null) {
+                      try {
+                          Field fD = ss1Obj.getClass().getDeclaredField("d");
+                          fD.setAccessible(true);
+                          Object q5 = fD.get(ss1Obj);
+                          if (q5 != null) {
+                              Field fB = q5.getClass().getDeclaredField("b");
+                              fB.setAccessible(true);
+                              Object c = fB.get(q5);
+                              if (c instanceof Context) {
+                                  captureContext((Context) c);
+                                  return (Context) c;
+                              }
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  return sAppContext;
+              }
+
+              private static String getDeviceId(Context ctx) {
+                  Context c = resolveContext(ctx);
+                  if (c != null) {
+                      try {
+                          String id = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ANDROID_ID);
+                          if (id != null && !id.trim().isEmpty()) {
+                              return id.trim();
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  return "UNKNOWN_DEVICE";
+              }
+
+              private static SharedPreferences prefs(Context ctx) {
+                  Context c = resolveContext(ctx);
+                  if (c == null) return null;
+                  return c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+              }
+
+              private static int readBootCount(Context ctx) {
+                  Context c = resolveContext(ctx);
+                  if (c == null) return 1;
+                  try {
+                      int val = Settings.Global.getInt(c.getContentResolver(), "boot_count", 1);
+                      return val >= 0 ? val : 1;
+                  } catch (Throwable ignored) {
+                      return 1;
+                  }
+              }
+
+              private static Set<String> allowedFeatures() {
+                  Set<String> set = new HashSet<String>();
+                  set.add("order_interceptor");
+                  set.add("auto_accept");
+                  set.add("auto_reject");
+                  set.add("distance_filters");
+                  set.add("payout_filtering");
+                  set.add("direct_server_polling");
+                  set.add("high_accuracy_gps");
+                  set.add("mute_saned_audio");
+                  set.add("reported_phone_identity");
+                  set.add("host_app_privacy");
+                  set.add("accepted_order_actions");
+                  set.add("explore_map");
+                  set.add("burst_multi_accept");
+                  set.add("pickup_area_blocking");
+                  set.add("dropoff_area_blocking");
+                  set.add("coordinates_override");
+                  set.add("safe_dry_run_sandbox");
+                  set.add("selfie_verification_bypass");
+                  set.add("samurai_fallback_alpha");
+                  return set;
+              }
+
+              private static void syncToProvider(Context ctx, boolean unlocked, long expiresAt) {
+                  Context c = resolveContext(ctx);
+                  if (c == null || TARGET_FLEETS.equals(c.getPackageName())) return;
+                  try {
+                      Class<?> bt1 = c.getClassLoader().loadClass("bt1");
+                      Method mA = bt1.getMethod("A", Context.class, String.class, String.class);
+                      mA.invoke(null, c, "license_active", unlocked ? "true" : "false");
+                      mA.invoke(null, c, "module_enabled", unlocked ? "true" : "false");
+                      mA.invoke(null, c, "license_expiration_ms", String.valueOf(expiresAt));
+                  } catch (Throwable ignored) {}
+              }
+
+              private static JSONObject postJson(String endpoint, String token, String deviceId) throws Exception {
+                  URL url = new URL(SERVER_URL + endpoint);
+                  HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                  conn.setRequestMethod("POST");
+                  conn.setConnectTimeout(10000);
+                  conn.setReadTimeout(10000);
+                  conn.setDoOutput(true);
+                  conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                  conn.setRequestProperty("Accept", "application/json");
+
+                  JSONObject req = new JSONObject();
+                  req.put("token", token);
+                  req.put("device_id", deviceId);
+
+                  OutputStream os = conn.getOutputStream();
+                  os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+                  os.flush();
+                  os.close();
+
+                  int code = conn.getResponseCode();
+                  InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                  BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                  StringBuilder sb = new StringBuilder();
+                  String line;
+                  while ((line = br.readLine()) != null) {
+                      sb.append(line);
+                  }
+                  br.close();
+                  conn.disconnect();
+                  return new JSONObject(sb.toString());
+              }
+
+              private static void saveState(Context ctx, String token, boolean unlocked, long expiresAt, String msg) {
+                  SharedPreferences sp = prefs(ctx);
+                  if (sp != null) {
+                      sp.edit()
+                          .putString("token", token != null ? token : "")
+                          .putBoolean("unlocked", unlocked)
+                          .putLong("expires_at", expiresAt)
+                          .putLong("last_verify_at", System.currentTimeMillis())
+                          .putString("message", msg != null ? msg : "")
+                          .apply();
+                  }
+                  syncToProvider(ctx, unlocked, expiresAt);
+              }
+
+              public static Object activateAndBuildJt1(Context ctx, String token) {
+                  Context c = resolveContext(ctx);
+                  String clean = (token != null) ? token.trim() : "";
+                  if (clean.length() < 6) {
+                      throw new IllegalStateException("Invalid license key / كود التفعيل غير صالح");
+                  }
+                  try {
+                      JSONObject res = postJson("/api/aws/activate", clean, getDeviceId(c));
+                      boolean ok = res.optBoolean("success", false) && res.optBoolean("unlocked", false);
+                      long expiresAt = res.optLong("expires_at", 0L);
+                      String msg = res.optString("message", "Activation failed");
+                      if (!ok || expiresAt <= System.currentTimeMillis()) {
+                          saveState(c, clean, false, 0L, msg);
+                          throw new IllegalStateException(msg);
+                      }
+                      saveState(c, clean, true, expiresAt, msg);
+                      return buildJt1(c, expiresAt);
+                  } catch (IllegalStateException ise) {
+                      throw ise;
+                  } catch (Throwable t) {
+                      throw new IllegalStateException("Server connection error: " + t.getMessage());
+                  }
+              }
+
+              public static Object activateFromSs1(Object ss1Obj, String token) {
+                  Context c = extractContextFromSs1(ss1Obj);
+                  Object jt1 = activateAndBuildJt1(c, token);
+                  Object ts1 = buildTs1(c, true, getExpiresAt(c));
+                  pushTs1ToStateFlow(ss1Obj, ts1);
+                  return jt1;
+              }
+
+              public static boolean verifySync(Context ctx) {
+                  final Context c = resolveContext(ctx);
+                  if (c != null && TARGET_FLEETS.equals(c.getPackageName())) {
+                      return isUnlocked(c);
+                  }
+                  SharedPreferences sp = prefs(c);
+                  if (sp == null) return false;
+                  String token = sp.getString("token", "");
+                  boolean cachedUnlocked = sp.getBoolean("unlocked", false);
+                  long cachedExp = sp.getLong("expires_at", 0L);
+                  if (token == null || token.isEmpty() || !cachedUnlocked || cachedExp <= System.currentTimeMillis()) {
+                      syncToProvider(c, false, 0L);
+                      return false;
+                  }
+                  try {
+                      JSONObject res = postJson("/api/aws/verify", token, getDeviceId(c));
+                      boolean ok = res.optBoolean("success", false) && res.optBoolean("unlocked", false);
+                      long exp = res.optLong("expires_at", 0L);
+                      String msg = res.optString("message", "");
+                      if (!ok || exp <= System.currentTimeMillis()) {
+                          saveState(c, token, false, 0L, msg);
+                          return false;
+                      }
+                      saveState(c, token, true, exp, msg);
+                      return true;
+                  } catch (Throwable ignored) {
+                      // Temporary offline grace if local expiry is still valid
+                      boolean stillValid = cachedExp > System.currentTimeMillis();
+                      syncToProvider(c, stillValid, cachedExp);
+                      return stillValid;
+                  }
+              }
+
+              public static boolean isUnlocked(Context ctx) {
+                  final Context c = resolveContext(ctx);
+                  if (c == null) return false;
+
+                  if (TARGET_FLEETS.equals(c.getPackageName())) {
+                      try {
+                          Class<?> bt1 = c.getClassLoader().loadClass("bt1");
+                          Method mP = bt1.getMethod("p", Context.class, String.class, String.class);
+                          Object val = mP.invoke(null, c, "license_active", "false");
+                          return "true".equals(String.valueOf(val));
+                      } catch (Throwable ignored) {
+                          return false;
+                      }
+                  }
+
+                  SharedPreferences sp = prefs(c);
+                  if (sp == null) return false;
+                  String token = sp.getString("token", "");
+                  boolean unlocked = sp.getBoolean("unlocked", false);
+                  long exp = sp.getLong("expires_at", 0L);
+                  long lastVerify = sp.getLong("last_verify_at", 0L);
+
+                  if (token == null || token.isEmpty() || !unlocked || exp <= System.currentTimeMillis()) {
+                      return false;
+                  }
+
+                  if (System.currentTimeMillis() - lastVerify > VERIFY_INTERVAL_MS) {
+                      if (Looper.myLooper() == Looper.getMainLooper()) {
+                          if (!sBgVerifyRunning) {
+                              sBgVerifyRunning = true;
+                              new Thread(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      try {
+                                          verifySync(c);
+                                      } finally {
+                                          sBgVerifyRunning = false;
+                                      }
+                                  }
+                              }).start();
+                          }
+                          return true;
+                      } else {
+                          return verifySync(c);
+                      }
+                  }
+                  return true;
+              }
+
+              public static boolean isUnlockedFromSs1(Object ss1Obj) {
+                  return isUnlocked(extractContextFromSs1(ss1Obj));
+              }
+
+              public static long getExpiresAt(Context ctx) {
+                  Context c = resolveContext(ctx);
+                  if (c == null) return 0L;
+                  if (TARGET_FLEETS.equals(c.getPackageName())) {
+                      try {
+                          Class<?> bt1 = c.getClassLoader().loadClass("bt1");
+                          Method mP = bt1.getMethod("p", Context.class, String.class, String.class);
+                          Object val = mP.invoke(null, c, "license_expiration_ms", "0");
+                          return Long.parseLong(String.valueOf(val));
+                      } catch (Throwable ignored) {
+                          return 0L;
+                      }
+                  }
+                  SharedPreferences sp = prefs(c);
+                  if (sp == null || !isUnlocked(c)) return 0L;
+                  return sp.getLong("expires_at", 0L);
+              }
+
+              public static Object getTs1FromSs1(Object ss1Obj) {
+                  Context c = extractContextFromSs1(ss1Obj);
+                  boolean ok = isUnlocked(c);
+                  long exp = ok ? getExpiresAt(c) : 0L;
+                  Object ts1 = buildTs1(c, ok, exp);
+                  pushTs1ToStateFlow(ss1Obj, ts1);
+                  return ts1;
+              }
+
+              public static Object verifyAndBuildTs1FromSs1(Object ss1Obj) {
+                  Context c = extractContextFromSs1(ss1Obj);
+                  boolean ok = verifySync(c);
+                  long exp = ok ? getExpiresAt(c) : 0L;
+                  Object ts1 = buildTs1(c, ok, exp);
+                  pushTs1ToStateFlow(ss1Obj, ts1);
+                  return ts1;
+              }
+
+              public static Object deactivateFromSs1(Object ss1Obj) {
+                  Context c = extractContextFromSs1(ss1Obj);
+                  saveState(c, "", false, 0L, "");
+                  Object ts1 = buildTs1(c, false, 0L);
+                  pushTs1ToStateFlow(ss1Obj, ts1);
+                  return buildNy1(c, true, "");
+              }
+
+              private static void pushTs1ToStateFlow(Object ss1Obj, Object ts1) {
+                  if (ss1Obj == null || ts1 == null) return;
+                  try {
+                      Field fX = ss1Obj.getClass().getDeclaredField("x");
+                      fX.setAccessible(true);
+                      Object flow = fX.get(ss1Obj);
+                      if (flow != null) {
+                          Method mH = flow.getClass().getMethod("h", Object.class);
+                          mH.invoke(flow, ts1);
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              private static ClassLoader getCl(Context ctx) {
+                  Context c = resolveContext(ctx);
+                  if (c != null) return c.getClassLoader();
+                  return FlaskLicenseClient.class.getClassLoader();
+              }
+
+              public static Object buildTs1(Context ctx, boolean authorized, long expiresAt) {
+                  try {
+                      ClassLoader cl = getCl(ctx);
+                      Class<?> ts1Class = cl.loadClass("ts1");
+                      long now = System.currentTimeMillis();
+                      long start = now - 86400000L;
+                      long exp = authorized ? expiresAt : 0L;
+                      long monoNow = SystemClock.elapsedRealtime();
+                      long monoDead = authorized ? (monoNow + Math.max(0L, exp - now)) : monoNow;
+                      int boot = readBootCount(ctx);
+                      Constructor<?> ctor = ts1Class.getDeclaredConstructor(
+                              boolean.class, boolean.class, long.class, long.class, long.class,
+                              String.class, String.class, String.class, String.class, boolean.class,
+                              Set.class, long.class, long.class, long.class, long.class, int.class
+                      );
+                      ctor.setAccessible(true);
+                      return ctor.newInstance(
+                              authorized,
+                              authorized,
+                              exp,
+                              start,
+                              exp,
+                              "AWS PK Key",
+                              authorized ? "ACTIVE" : "LOCKED",
+                              authorized ? getDeviceId(ctx) : "",
+                              authorized ? "" : "LICENSE_REQUIRED",
+                              !authorized,
+                              authorized ? allowedFeatures() : Collections.emptySet(),
+                              1L,
+                              1L,
+                              monoNow,
+                              monoDead,
+                              boot
+                      );
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              public static Object buildWs1(Context ctx) {
+                  try {
+                      ClassLoader cl = getCl(ctx);
+                      Class<?> ws1Class = cl.loadClass("ws1");
+                      boolean ok = isUnlocked(ctx);
+                      long exp = ok ? getExpiresAt(ctx) : 0L;
+                      long now = System.currentTimeMillis();
+                      long monoNow = SystemClock.elapsedRealtime();
+                      long monoDead = ok ? (monoNow + Math.max(0L, exp - now)) : monoNow;
+                      int boot = readBootCount(ctx);
+                      Object obj = ws1Class.getDeclaredConstructor().newInstance();
+                      setField(ws1Class, obj, "a", ok);
+                      setField(ws1Class, obj, "b", exp);
+                      setField(ws1Class, obj, "c", exp);
+                      setField(ws1Class, obj, "d", monoNow);
+                      setField(ws1Class, obj, "e", monoDead);
+                      setField(ws1Class, obj, "f", boot);
+                      setField(ws1Class, obj, "g", 1L);
+                      setField(ws1Class, obj, "h", 1L);
+                      setField(ws1Class, obj, "i", ok ? allowedFeatures() : Collections.emptySet());
+                      setField(ws1Class, obj, "j", !ok);
+                      return obj;
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              private static Object buildJt1(Context ctx, long expiresAt) {
+                  try {
+                      ClassLoader cl = getCl(ctx);
+                      Class<?> jt1Class = cl.loadClass("jt1");
+                      long start = System.currentTimeMillis() - 86400000L;
+                      Constructor<?> ctor = jt1Class.getDeclaredConstructor(long.class, long.class, String.class, boolean.class);
+                      ctor.setAccessible(true);
+                      return ctor.newInstance(start, expiresAt, "AWS PK Key", false);
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              private static Object buildNy1(Context ctx, boolean ok, String msg) {
+                  try {
+                      ClassLoader cl = getCl(ctx);
+                      Class<?> ny1Class = cl.loadClass("ny1");
+                      Constructor<?> ctor = ny1Class.getDeclaredConstructor(boolean.class, String.class);
+                      ctor.setAccessible(true);
+                      return ctor.newInstance(ok, msg);
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              public static Object buildValidZe1(Context ctx) {
+                  try {
+                      ClassLoader cl = getCl(ctx);
+                      Class<?> ze1Class = cl.loadClass("ze1");
+                      long now = SystemClock.elapsedRealtime();
+                      Constructor<?> ctor = ze1Class.getDeclaredConstructor(
+                              boolean.class, String.class, String.class, java.util.List.class,
+                              String.class, java.util.List.class, long.class, long.class
+                      );
+                      ctor.setAccessible(true);
+                      return ctor.newInstance(
+                              true, "", "", Collections.emptyList(), "", Collections.emptyList(), now, 1L
+                      );
+                  } catch (Throwable ignored) {
+                      return null;
+                  }
+              }
+
+              private static void setField(Class<?> cls, Object obj, String name, Object val) throws Exception {
+                  Field f = cls.getDeclaredField(name);
+                  f.setAccessible(true);
+                  f.set(obj, val);
+              }
+          }
+          EOF
+
+          sed -i "s|__FLASK_SERVER_URL__|$SERVER_URL|g" build/client_java/org/awspro/license/FlaskLicenseClient.java
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)
+
+          javac -source 8 -target 8 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -d build/client_classes \
+            build/client_java/org/awspro/license/FlaskLicenseClient.java
+
+          "$BUILD_TOOLS/d8" \
+            --lib "$PLATFORM/android.jar" \
+            --output build/client_dex \
+            $(find build/client_classes -name '*.class')
+
+          java -jar baksmali.jar d build/client_dex/classes.dex -o build/client_smali
+          mkdir -p build/dex_smali/org/awspro/license
+          cp -r build/client_smali/org/awspro/license/* build/dex_smali/org/awspro/license/
+
+      - name: Patch aws.apk Smali classes for Flask PK Panel
+        run: |
+          python3 - << 'PYEOF'
+          import os, re, sys
+
+          SMALI_ROOT = "build/dex_smali"
+
+          def replace_method(filepath, sig_pattern, new_body):
+              with open(filepath, "r", encoding="utf-8") as f:
+                  content = f.read()
+              pattern = re.compile(
+                  r"(^\.method\s+[^\n]*" + sig_pattern + r"\n)(.*?)(^\.end method)",
+                  re.MULTILINE | re.DOTALL
+              )
+              matches = pattern.findall(content)
+              if len(matches) != 1:
+                  raise RuntimeError(f"Expected 1 match for {sig_pattern} in {filepath}, got {len(matches)}")
+              updated = pattern.sub(lambda m: m.group(1) + new_body.strip("\n") + "\n" + m.group(3), content, count=1)
+              with open(filepath, "w", encoding="utf-8") as f:
+                  f.write(updated)
+              print(f"Patched {filepath} :: {sig_pattern}")
+
+          # 1. Patch rk.smali (integrity / signature check bypass for re-signed APK)
+          rk_path = os.path.join(SMALI_ROOT, "rk.smali")
+          replace_method(rk_path, r"b\(Landroid/content/Context;\)Z", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->captureContext(Landroid/content/Context;)V
+              const/4 v0, 0x1
+              return v0
+          """)
+          replace_method(rk_path, r"d\(Landroid/content/Context;\)Z", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->isHostPackage(Landroid/content/Context;)Z
+              move-result v0
+              return v0
+          """)
+          replace_method(rk_path, r"c\(Landroid/content/Context;Lsb0;\)Ljava/lang/Object;", """
+              .locals 1
+              sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;
+              return-object v0
+          """)
+          replace_method(rk_path, r"f\(JLandroid/content/Context;Z\)Lze1;", """
+              .locals 1
+              invoke-static {p2}, Lorg/awspro/license/FlaskLicenseClient;->buildValidZe1(Landroid/content/Context;)Ljava/lang/Object;
+              move-result-object v0
+              check-cast v0, Lze1;
+              return-object v0
+          """)
+          replace_method(rk_path, r"h\(Landroid/content/Context;ZZ\)Lze1;", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->buildValidZe1(Landroid/content/Context;)Ljava/lang/Object;
+              move-result-object v0
+              check-cast v0, Lze1;
+              return-object v0
+          """)
+
+          # 2. Patch op.smali (UI license key activation -> /api/aws/activate)
+          op_path = os.path.join(SMALI_ROOT, "op.smali")
+          replace_method(op_path, r"d\(Ljava/lang/String;Lvt1;\)Ljava/lang/Object;", """
+              .locals 1
+              iget-object v0, p0, Lop;->f:Landroid/content/Context;
+              invoke-static {v0, p1}, Lorg/awspro/license/FlaskLicenseClient;->activateAndBuildJt1(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/Object;
+              move-result-object v0
+              return-object v0
+          """)
+
+          # 3. Patch ss1.smali (License Session Manager -> /api/aws/activate & /api/aws/verify)
+          ss1_path = os.path.join(SMALI_ROOT, "ss1.smali")
+          replace_method(ss1_path, r"n\(Ljava/lang/String;Lsb0;\)Ljava/lang/Object;", """
+              .locals 1
+              invoke-static {p0, p1}, Lorg/awspro/license/FlaskLicenseClient;->activateFromSs1(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+              move-result-object v0
+              return-object v0
+          """)
+          replace_method(ss1_path, r"f\(\)Lts1;", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->getTs1FromSs1(Ljava/lang/Object;)Ljava/lang/Object;
+              move-result-object v0
+              check-cast v0, Lts1;
+              return-object v0
+          """)
+          for m_name in ["q", "r", "e"]:
+              replace_method(ss1_path, m_name + r"\(ZLsb0;\)Ljava/lang/Object;", """
+                  .locals 1
+                  invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->verifyAndBuildTs1FromSs1(Ljava/lang/Object;)Ljava/lang/Object;
+                  move-result-object v0
+                  return-object v0
+              """)
+          replace_method(ss1_path, r"m\(Lts1;\)Z", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->isUnlockedFromSs1(Ljava/lang/Object;)Z
+              move-result v0
+              return v0
+          """)
+          replace_method(ss1_path, r"w\(Z\)Z", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->isUnlockedFromSs1(Ljava/lang/Object;)Z
+              move-result v0
+              return v0
+          """)
+          replace_method(ss1_path, r"o\(Lsb0;\)Ljava/lang/Object;", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->deactivateFromSs1(Ljava/lang/Object;)Ljava/lang/Object;
+              move-result-object v0
+              return-object v0
+          """)
+
+          # 4. Patch bt1.smali (License Bridge for aws.apk and Saned)
+          bt1_path = os.path.join(SMALI_ROOT, "bt1.smali")
+          for m_name in ["j", "k", "l", "m"]:
+              replace_method(bt1_path, m_name + r"\(Landroid/content/Context;\)Z", """
+                  .locals 1
+                  invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->isUnlocked(Landroid/content/Context;)Z
+                  move-result v0
+                  return v0
+              """)
+          replace_method(bt1_path, r"e\(Landroid/content/Context;\)J", """
+              .locals 2
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->getExpiresAt(Landroid/content/Context;)J
+              move-result-wide v0
+              return-wide v0
+          """)
+          replace_method(bt1_path, r"r\(Landroid/content/Context;Z\)Lws1;", """
+              .locals 1
+              invoke-static {p0}, Lorg/awspro/license/FlaskLicenseClient;->buildWs1(Landroid/content/Context;)Ljava/lang/Object;
+              move-result-object v0
+              check-cast v0, Lws1;
+              return-object v0
+          """)
+
+          # 5. Patch lm3.smali (Stored session validity)
+          lm3_path = os.path.join(SMALI_ROOT, "lm3.smali")
+          replace_method(lm3_path, r"a\(\)Z", """
+              .locals 1
+              const/4 v0, 0x0
+              invoke-static {v0}, Lorg/awspro/license/FlaskLicenseClient;->isUnlocked(Landroid/content/Context;)Z
+              move-result v0
+              return v0
+          """)
+          PYEOF
+
+      - name: Reassemble classes.dex, Repack, Align, and Sign aws.apk
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          java -jar smali.jar a build/dex_smali -o build/classes.dex
+          cp aws.apk build/aws-unsigned.apk
+          zip -j build/aws-unsigned.apk build/classes.dex
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/aws-unsigned.apk build/aws-aligned.apk
+
+          keytool -genkey -v -keystore build/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=AwsProFlask,O=PKPanel,C=IQ"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --out build/aws-flask-licensed.apk \
+            build/aws-aligned.apk
+
+      - name: Upload Patched aws.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-flask-licensed-apk
+          path: build/aws-flask-licensed.apk
