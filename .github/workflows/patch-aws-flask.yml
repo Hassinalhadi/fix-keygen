@@ -43,6 +43,9 @@ jobs:
           URL="${URL%/}"
           echo "SERVER_URL=$URL" >> "$GITHUB_ENV"
           echo "Using Flask Server URL: $URL"
+          if [ "$URL" = "https://YOUR-FLASK-SERVER.onrender.com" ]; then
+            echo "::warning::FLASK_SERVER_URL is not set! Pass server_url input or set vars.FLASK_SERVER_URL."
+          fi
 
       - name: Download smali, baksmali, and Frida Gadget (arm64-v8a)
         run: |
@@ -263,8 +266,8 @@ jobs:
                   URL url = new URL(SERVER_URL + endpoint);
                   HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                   conn.setRequestMethod("POST");
-                  conn.setConnectTimeout(10000);
-                  conn.setReadTimeout(10000);
+                  conn.setConnectTimeout(30000);
+                  conn.setReadTimeout(30000);
                   conn.setDoOutput(true);
                   conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                   conn.setRequestProperty("Accept", "application/json");
@@ -279,6 +282,7 @@ jobs:
                   os.close();
 
                   int code = conn.getResponseCode();
+                  Log.d(TAG, "POST " + url + " -> HTTP " + code);
                   InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
                   BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
                   StringBuilder sb = new StringBuilder();
@@ -328,6 +332,9 @@ jobs:
                       JSONObject res = postJson("/api/aws/activate", clean, getDeviceId(c));
                       boolean ok = res.optBoolean("success", false) && res.optBoolean("unlocked", false);
                       long expiresAt = res.optLong("expires_at", 0L);
+                      if (expiresAt > 0L && expiresAt < 100000000000L) {
+                          expiresAt *= 1000L;
+                      }
                       String msg = res.optString("message", "Activation failed");
                       if (!ok || expiresAt <= System.currentTimeMillis()) {
                           saveState(c, clean, false, 0L, msg);
@@ -338,6 +345,7 @@ jobs:
                   } catch (IllegalStateException ise) {
                       throw ise;
                   } catch (Throwable t) {
+                      Log.e(TAG, "activateAndBuildJt1 error for URL=" + SERVER_URL, t);
                       throw new IllegalStateException("Server connection error: " + t.getMessage());
                   }
               }
@@ -368,6 +376,9 @@ jobs:
                       JSONObject res = postJson("/api/aws/verify", token, getDeviceId(c));
                       boolean ok = res.optBoolean("success", false) && res.optBoolean("unlocked", false);
                       long exp = res.optLong("expires_at", 0L);
+                      if (exp > 0L && exp < 100000000000L) {
+                          exp *= 1000L;
+                      }
                       String msg = res.optString("message", "");
                       if (!ok || exp <= System.currentTimeMillis()) {
                           saveState(c, token, false, 0L, msg);
