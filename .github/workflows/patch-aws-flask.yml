@@ -397,11 +397,16 @@ jobs:
 
                   if (TARGET_FLEETS.equals(c.getPackageName())) {
                       try {
-                          Class<?> bt1 = c.getClassLoader().loadClass("bt1");
+                          Class<?> bt1 = FlaskLicenseClient.class.getClassLoader().loadClass("bt1");
                           Method mP = bt1.getMethod("p", Context.class, String.class, String.class);
                           Object val = mP.invoke(null, c, "license_active", "false");
-                          return "true".equals(String.valueOf(val));
-                      } catch (Throwable ignored) {
+                          boolean active = "true".equals(String.valueOf(val));
+                          if (!active) {
+                              Log.w(TAG, "Saned host bt1.p(license_active) returned: " + val);
+                          }
+                          return active;
+                      } catch (Throwable t) {
+                          Log.e(TAG, "Saned host isUnlocked error", t);
                           return false;
                       }
                   }
@@ -449,11 +454,12 @@ jobs:
                   if (c == null) return 0L;
                   if (TARGET_FLEETS.equals(c.getPackageName())) {
                       try {
-                          Class<?> bt1 = c.getClassLoader().loadClass("bt1");
+                          Class<?> bt1 = FlaskLicenseClient.class.getClassLoader().loadClass("bt1");
                           Method mP = bt1.getMethod("p", Context.class, String.class, String.class);
                           Object val = mP.invoke(null, c, "license_expiration_ms", "0");
                           return Long.parseLong(String.valueOf(val));
-                      } catch (Throwable ignored) {
+                      } catch (Throwable t) {
+                          Log.e(TAG, "Saned host getExpiresAt error", t);
                           return 0L;
                       }
                   }
@@ -502,8 +508,6 @@ jobs:
               }
 
               private static ClassLoader getCl(Context ctx) {
-                  Context c = resolveContext(ctx);
-                  if (c != null) return c.getClassLoader();
                   return FlaskLicenseClient.class.getClassLoader();
               }
 
