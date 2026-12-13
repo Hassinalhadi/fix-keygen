@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: 'Flask Server URL (e.g. https://your-app.onrender.com)'
+        description: 'Flask Server URL (e.g. https://hassinalhadi.pythonanywhere.com)'
         required: false
         default: ''
       frida_version:
@@ -38,14 +38,12 @@ jobs:
             URL="${{ vars.FLASK_SERVER_URL }}"
           fi
           if [ -z "$URL" ]; then
-            URL="https://YOUR-FLASK-SERVER.onrender.com"
+            URL="https://hassinalhadi.pythonanywhere.com"
           fi
           URL="${URL%/}"
           echo "SERVER_URL=$URL" >> "$GITHUB_ENV"
           echo "Using Flask Server URL: $URL"
-          if [ "$URL" = "https://YOUR-FLASK-SERVER.onrender.com" ]; then
-            echo "::warning::FLASK_SERVER_URL is not set! Pass server_url input or set vars.FLASK_SERVER_URL."
-          fi
+
 
       - name: Download smali, baksmali, and Frida Gadget (arm64-v8a)
         run: |
