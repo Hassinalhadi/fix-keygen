@@ -118,6 +118,7 @@ jobs:
 
           import android.content.Context;
           import android.content.SharedPreferences;
+          import android.os.Bundle;
           import android.os.Looper;
           import android.os.SystemClock;
           import android.provider.Settings;
@@ -153,6 +154,7 @@ jobs:
               private static final ExecutorService NET_EXEC = Executors.newSingleThreadExecutor();
               private static volatile Context sAppContext;
               private static volatile boolean sBgVerifyRunning = false;
+              private static volatile boolean sLoggedHostUnlock = false;
 
               private FlaskLicenseClient() {}
 
@@ -403,6 +405,9 @@ jobs:
                           boolean active = "true".equals(String.valueOf(val));
                           if (!active) {
                               Log.w(TAG, "Saned host bt1.p(license_active) returned: " + val);
+                          } else if (!sLoggedHostUnlock) {
+                              sLoggedHostUnlock = true;
+                              Log.i(TAG, "Saned host isUnlocked -> true");
                           }
                           return active;
                       } catch (Throwable t) {
@@ -625,6 +630,51 @@ jobs:
                   }
               }
 
+              public static Bundle handleProviderCall(Context ctx, String method, String arg, Bundle extras) {
+                  Bundle result = new Bundle();
+                  if (ctx == null) return result;
+                  SharedPreferences sp = ctx.getSharedPreferences("net.jahez.awsaned.third_license_bridge", Context.MODE_PRIVATE);
+                  if ("get".equals(method)) {
+                      if (arg != null) {
+                          Object val = sp.getAll().get(arg);
+                          if (val != null) {
+                              result.putString("value", String.valueOf(val));
+                          }
+                      }
+                      return result;
+                  }
+                  if ("getAll".equals(method)) {
+                      java.util.Map<String, ?> all = sp.getAll();
+                      if (all != null) {
+                          for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+                              if (entry.getKey() != null && entry.getValue() != null) {
+                                  result.putString(entry.getKey(), String.valueOf(entry.getValue()));
+                              }
+                          }
+                      }
+                      return result;
+                  }
+                  if ("put".equals(method)) {
+                      if (arg != null && extras != null && extras.containsKey("value")) {
+                          Object val = extras.get("value");
+                          SharedPreferences.Editor ed = sp.edit();
+                          if (val != null) {
+                              ed.putString(arg, String.valueOf(val));
+                          } else {
+                              ed.remove(arg);
+                          }
+                          ed.apply();
+                          try {
+                              Class<?> bt1 = ctx.getClassLoader().loadClass("bt1");
+                              Method mO = bt1.getMethod("o", Context.class, String.class, String.class, long.class);
+                              mO.invoke(null, ctx, arg, val != null ? String.valueOf(val) : "", 0L);
+                          } catch (Throwable ignored) {}
+                      }
+                      return result;
+                  }
+                  return result;
+              }
+
               private static void setField(Class<?> cls, Object obj, String name, Object val) throws Exception {
                   Field f = cls.getDeclaredField(name);
                   f.setAccessible(true);
@@ -699,6 +749,28 @@ jobs:
           with open(fpb_path, "w", encoding="utf-8") as f:
               f.write(fpb_content)
           print(f"Patched {fpb_path} :: k()V")
+
+          # 0c. Replace native LicenseSettingsProvider.onCreate & call so IPC with Saned never fails
+          lsp_path = os.path.join(SMALI_ROOT, "net", "jahez", "awsaned", "third", "settings", "LicenseSettingsProvider.smali")
+          with open(lsp_path, "r", encoding="utf-8") as f:
+              lsp_content = f.read()
+          lsp_content, n1 = re.subn(
+              r"\.method public native onCreate\(\)Z\s*\.end method",
+              ".method public onCreate()Z\n    .registers 2\n    const/4 v0, 0x1\n    return v0\n.end method",
+              lsp_content,
+              flags=re.DOTALL
+          )
+          lsp_content, n2 = re.subn(
+              r"\.method public native call\(Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;\)Landroid/os/Bundle;\s*\.end method",
+              ".method public call(Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;\n    .registers 5\n    invoke-virtual {p0}, Landroid/content/ContentProvider;->getContext()Landroid/content/Context;\n    move-result-object v0\n    invoke-static {v0, p1, p2, p3}, Lorg/awspro/license/FlaskLicenseClient;->handleProviderCall(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;\n    move-result-object v0\n    return-object v0\n.end method",
+              lsp_content,
+              flags=re.DOTALL
+          )
+          if n1 != 1 or n2 != 1:
+              raise RuntimeError(f"Expected 1 match each for LicenseSettingsProvider onCreate/call, got n1={n1}, n2={n2}")
+          with open(lsp_path, "w", encoding="utf-8") as f:
+              f.write(lsp_content)
+          print(f"Patched {lsp_path} :: onCreate()Z, call(...)")
 
           # 1. Patch rk.smali (including rk.g killProcess & rk.i tamper guard!)
           rk_path = os.path.join(SMALI_ROOT, "rk.smali")
