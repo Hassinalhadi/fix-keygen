@@ -1,16 +1,16 @@
-name: Inspect TalabatAssistant Native .so Libraries
+name: Deep Inspect TalabatNative and DEX
 
 on:
   workflow_dispatch:
     inputs:
-      filter_pattern:
-        description: 'كلمة أو دومين للتركيز عليه في التقرير (اختياري)'
+      max_disasm_funcs:
+        description: 'أقصى عدد دوال يتم تفكيكها من libtalabatnative.so'
         required: false
-        default: ''
+        default: '10'
         type: string
 
 jobs:
-  inspect-so:
+  deep-inspect:
     runs-on: ubuntu-latest
 
     steps:
@@ -32,172 +32,233 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq binutils file python3 unzip
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu apktool || true
 
-      - name: Extract .so libraries and list APK layout
-        run: |
-          set -e
-          mkdir -p work/apk_extract work/so_report
-          unzip -l "${{ steps.locate.outputs.apk_path }}" > work/so_report/apk_contents.txt
-          unzip -q -o "${{ steps.locate.outputs.apk_path }}" "lib/*" -d work/apk_extract || true
-          if [ -d "work/apk_extract/lib" ]; then
-            find work/apk_extract/lib -type f -name "*.so" | sort > work/so_report/so_list.txt
-          else
-            : > work/so_report/so_list.txt
-            echo "WARNING: No lib/*.so files found inside APK"
-          fi
-          echo "=== Extracted .so files ==="
-          cat work/so_report/so_list.txt
-
-      - name: Scan .so strings, symbols, and offsets
+      - name: Extract APK files and decode smali
         env:
-          FILTER_PATTERN: ${{ inputs.filter_pattern }}
+          APK_PATH: ${{ steps.locate.outputs.apk_path }}
+        run: |
+          mkdir -p work/apk_all work/deep_report
+          unzip -q -o "$APK_PATH" -d work/apk_all
+          if command -v apktool >/dev/null 2>&1; then
+            apktool d -r -f "$APK_PATH" -o work/smali_out || true
+          fi
+
+      - name: Analyze libtalabatnative.so, DEX, Assets, and Smali
+        env:
+          MAX_DISASM_FUNCS: ${{ inputs.max_disasm_funcs }}
         run: |
           python3 - <<'PY'
-          import os, re, subprocess, base64
+          import os, re, shutil, subprocess
 
-          filter_pattern = os.environ.get("FILTER_PATTERN", "").strip()
-          so_list_path = "work/so_report/so_list.txt"
-          summary_path = "work/so_report/summary.txt"
-
-          so_files = []
-          if os.path.exists(so_list_path):
-              with open(so_list_path, "r", encoding="utf-8") as f:
-                  so_files = [line.strip() for line in f if line.strip()]
-
-          if not so_files:
-              msg = "No .so libraries found inside APK. Check apk_contents.txt.\n"
-              with open(summary_path, "w", encoding="utf-8") as f:
-                  f.write(msg)
-              step_sum = os.environ.get("GITHUB_STEP_SUMMARY")
-              if step_sum:
-                  with open(step_sum, "a", encoding="utf-8") as f:
-                      f.write(f"### Inspect SO Summary\n\n{msg}\n")
-              print(msg)
-              raise SystemExit(0)
+          max_funcs = int(os.environ.get("MAX_DISASM_FUNCS", "10") or "10")
+          out_dir = "work/deep_report"
+          apk_dir = "work/apk_all"
+          smali_root = "work/smali_out"
 
           def run_cmd(args):
               try:
                   res = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-                  return res.stdout.decode("utf-8", errors="ignore")
+                  return res.stdout.decode("utf-8", errors="replace")
               except Exception as exc:
                   return f"ERR: {exc}"
 
-          url_re = re.compile(
-              rb'https?://[A-Za-z0-9._:/?=&%-]{3,}|[A-Za-z0-9.-]+\.(?:com|net|org|io|co|app|dev|xyz|online|store|api|aws|amazonaws\.com)(?:/[A-Za-z0-9._:/?=&%-]*)?',
-              re.IGNORECASE,
-          )
-          ip_re = re.compile(rb'\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b')
-          kw_re = re.compile(
-              rb'(?:talabat|license|keygen|flask|endpoint|base_url|api_url|auth|token|cert|ssl|pin|hmac|aes|xor|http)',
-              re.IGNORECASE,
-          )
-          ignore_domains = ("android.com", "w3.org", "schemas.", "gcc.gnu.org", "llvm.org")
-          xor_needles = (b"http://", b"https://", b"talabat", b"amazonaws", b"license", b"keygen")
+          def find_file(root, suffix):
+              for dp, _, fns in os.walk(root):
+                  for fn in fns:
+                      full = os.path.join(dp, fn)
+                      if full.replace("\\", "/").endswith(suffix):
+                          return full
+              return None
 
-          summary_lines = []
-          preview_blocks = []
+          sections = []
 
-          for so_path in so_files:
-              rel = os.path.relpath(so_path, "work/apk_extract")
-              safe_name = rel.replace("/", "__")
-              out_dir = os.path.join("work/so_report", safe_name)
-              os.makedirs(out_dir, exist_ok=True)
-
-              with open(so_path, "rb") as fb:
-                  data = fb.read()
-
+          # 1) Inspect libtalabatnative.so (prefer arm64-v8a)
+          so_path = find_file(apk_dir, "arm64-v8a/libtalabatnative.so") or find_file(apk_dir, "armeabi-v7a/libtalabatnative.so")
+          if so_path:
+              rel_so = os.path.relpath(so_path, apk_dir)
+              so_size = os.path.getsize(so_path)
               file_info = run_cmd(["file", so_path]).strip()
-              syms = run_cmd(["nm", "-D", "-C", so_path])
-              if not syms.strip():
-                  syms = run_cmd(["readelf", "-Ws", so_path])
-              with open(os.path.join(out_dir, "meta.txt"), "w", encoding="utf-8") as out:
-                  out.write(f"PATH: {rel}\nSIZE: {len(data)} bytes\nFILE: {file_info}\n\n=== DYNAMIC SYMBOLS (sample) ===\n")
-                  out.write("\n".join(syms.splitlines()[:250]) + "\n")
+              needed = "\n".join([l.strip() for l in run_cmd(["readelf", "-d", so_path]).splitlines() if "NEEDED" in l])
+              sec_hdrs = run_cmd(["readelf", "-SW", so_path])
+              sec_lines = [l for l in sec_hdrs.splitlines() if re.search(r'\.(text|rodata|data|bss|init_array|dynstr)\b', l)]
 
-              ascii_out = run_cmd(["strings", "-t", "x", "-n", "5", so_path])
-              utf16_out = run_cmd(["strings", "-t", "x", "-e", "l", "-n", "5", so_path])
-
-              matches_url, matches_ip, matches_kw, matches_filter = [], [], [], []
-              fp_low = filter_pattern.lower()
-
-              for tag, blob in (("ASCII", ascii_out), ("UTF16LE", utf16_out)):
-                  for line in blob.splitlines():
-                      parts = line.strip().split(None, 1)
-                      if len(parts) != 2:
-                          continue
-                      offset, text = parts[0], parts[1]
-                      btext = text.encode("utf-8", errors="ignore")
-                      if url_re.search(btext) and not any(x in text.lower() for x in ignore_domains):
-                          matches_url.append(f"[{tag} @ 0x{offset}] {text}")
-                      if ip_re.search(btext):
-                          matches_ip.append(f"[{tag} @ 0x{offset}] {text}")
-                      if kw_re.search(btext):
-                          matches_kw.append(f"[{tag} @ 0x{offset}] {text}")
-                      if fp_low and fp_low in text.lower():
-                          matches_filter.append(f"[{tag} @ 0x{offset}] {text}")
-
-              # Fast single-byte XOR search: XOR needles instead of full binary
-              xor_hits = []
-              for key in range(1, 256):
-                  for needle in xor_needles:
-                      xneedle = bytes(c ^ key for c in needle)
-                      idx = data.find(xneedle)
-                      if idx != -1:
-                          raw_snip = data[max(0, idx - 8):idx + 64]
-                          dec_snip = bytes(b ^ key for b in raw_snip)
-                          clean = "".join(chr(c) if 32 <= c < 127 else "." for c in dec_snip)
-                          xor_hits.append(f"key=0x{key:02x} @ 0x{idx:x} ({needle.decode()}): {clean}")
-                          if len(xor_hits) >= 100:
-                              break
-                  if len(xor_hits) >= 100:
-                      break
-
-              b64_hits = []
-              for m in re.finditer(rb'[A-Za-z0-9+/]{16,}={0,2}', data):
-                  chunk = m.group(0)
-                  if len(chunk) % 4 != 0:
+              # Symbols (dynamic + static if present)
+              ws_out = run_cmd(["readelf", "-Ws", so_path])
+              func_entries = []
+              seen_addrs = set()
+              sym_lines = []
+              for line in ws_out.splitlines():
+                  m = re.match(r'\s*\d+:\s+([0-9a-fA-F]+)\s+(\d+|0x[0-9a-fA-F]+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)', line)
+                  if not m:
                       continue
-                  try:
-                      dec = base64.b64decode(chunk, validate=True)
-                      if any(k in dec.lower() for k in (b"http", b"talabat", b"aws", b"license", b"api")):
-                          b64_hits.append(f"@ 0x{m.start():x}: {dec[:80]!r}")
-                          if len(b64_hits) >= 100:
-                              break
-                  except Exception:
-                      pass
+                  addr_s, size_s, stype, name = m.groups()
+                  addr = int(addr_s, 16)
+                  size = int(size_s, 0)
+                  if stype == "FUNC" and addr > 0:
+                      sym_lines.append(f"0x{addr:x} ({size}B) {name}")
+                      if size > 0 and addr not in seen_addrs:
+                          seen_addrs.add(addr)
+                          func_entries.append((addr, size, name))
 
-              with open(os.path.join(out_dir, "findings.txt"), "w", encoding="utf-8") as out:
-                  out.write(f"=== URLs/DOMAINS ({len(matches_url)}) ===\n" + "\n".join(matches_url[:200]) + "\n\n")
-                  out.write(f"=== IPs ({len(matches_ip)}) ===\n" + "\n".join(matches_ip[:200]) + "\n\n")
-                  out.write(f"=== KEYWORDS ({len(matches_kw)}) ===\n" + "\n".join(matches_kw[:200]) + "\n\n")
-                  out.write(f"=== XOR HITS ({len(xor_hits)}) ===\n" + "\n".join(xor_hits[:100]) + "\n\n")
-                  out.write(f"=== BASE64 HITS ({len(b64_hits)}) ===\n" + "\n".join(b64_hits[:100]) + "\n\n")
-                  if filter_pattern:
-                      out.write(f"=== FILTER '{filter_pattern}' ({len(matches_filter)}) ===\n" + "\n".join(matches_filter[:200]) + "\n")
+              # Prioritize JNI_OnLoad, Java_*, and interesting function names
+              def func_priority(item):
+                  _, _, name = item
+                  nl = name.lower()
+                  if "jni_onload" in nl:
+                      return 0
+                  if name.startswith("Java_"):
+                      return 1
+                  if any(k in nl for k in ("url", "http", "host", "server", "api", "lic", "auth", "dec", "enc", "key", "xor", "aes", "rc4", "talabat", "init", "str", "cfg", "config")):
+                      return 2
+                  return 3
 
-              summary_lines.append(
-                  f"{rel} ({len(data)} bytes) | urls={len(matches_url)} ips={len(matches_ip)} kw={len(matches_kw)} xor={len(xor_hits)} b64={len(b64_hits)}"
-              )
-              if matches_url or matches_ip or xor_hits or b64_hits:
-                  top = matches_url[:10] + matches_ip[:5] + xor_hits[:5] + b64_hits[:5]
-                  preview_blocks.append(f"#### `{rel}`\n```\n" + "\n".join(top) + "\n```")
+              func_entries.sort(key=lambda x: (func_priority(x), x[0]))
 
-          summary_text = "\n".join(summary_lines) + "\n"
-          with open(summary_path, "w", encoding="utf-8") as f:
-              f.write(summary_text)
-          print(summary_text)
+              # All printable strings (min len 4) filtered lightly
+              all_str = run_cmd(["strings", "-t", "x", "-n", "4", so_path]).splitlines()
+              noise_re = re.compile(r'^(?:\.rela|\.dyn|\.gnu|\.shstr|\.eh_frame|__cxa_|__gxx_|__stack_chk|_Unwind|GCC:|Android\b|clang\b)')
+              clean_str = []
+              for s in all_str:
+                  parts = s.strip().split(None, 1)
+                  if len(parts) == 2 and not noise_re.search(parts[1]):
+                      clean_str.append(f"0x{parts[0]}: {parts[1]}")
+
+              # Hex dumps for .rodata and .data
+              rodata_dump = "\n".join(run_cmd(["readelf", "-x", ".rodata", so_path]).splitlines()[:120])
+              data_dump = "\n".join(run_cmd(["readelf", "-x", ".data", so_path]).splitlines()[:80])
+
+              # Disassembly of top functions
+              objdump_bin = None
+              if "arm64-v8a" in rel_so:
+                  objdump_bin = shutil.which("aarch64-linux-gnu-objdump") or shutil.which("llvm-objdump")
+              else:
+                  objdump_bin = shutil.which("arm-linux-gnueabi-objdump") or shutil.which("llvm-objdump")
+
+              disasm_blocks = []
+              if objdump_bin and func_entries:
+                  for addr, size, name in func_entries[:max_funcs]:
+                      stop_addr = addr + min(size, 0x380)
+                      d = run_cmd([objdump_bin, "-d", "-C", f"--start-address=0x{addr:x}", f"--stop-address=0x{stop_addr:x}", so_path])
+                      lines = [l for l in d.splitlines() if l.strip()]
+                      disasm_blocks.append(f"--- {name} (0x{addr:x}, {size}B) ---\n" + "\n".join(lines[:90]))
+              else:
+                  disasm_blocks.append(f"(objdump unavailable or no sized FUNC symbols; objdump_bin={objdump_bin})")
+
+              so_md = [
+                  f"## 1. `{rel_so}` ({so_size} bytes)",
+                  f"```text\n{file_info}\n\nNEEDED:\n{needed}\n\nSECTIONS:\n" + "\n".join(sec_lines) + "\n```",
+                  f"### Symbols (`{len(sym_lines)}` total, showing up to 120)\n```text\n" + "\n".join(sym_lines[:120]) + "\n```",
+                  f"### Printable Strings (`{len(clean_str)}` total, showing up to 180)\n```text\n" + "\n".join(clean_str[:180]) + "\n```",
+                  f"### `.rodata` dump (first 120 lines)\n```text\n{rodata_dump}\n```",
+                  f"### `.data` dump (first 80 lines)\n```text\n{data_dump}\n```",
+                  f"### Disassembly (top {min(max_funcs, len(func_entries))} functions)\n```text\n" + "\n\n".join(disasm_blocks) + "\n```",
+              ]
+              sections.append("\n\n".join(so_md))
+              with open(os.path.join(out_dir, "libtalabatnative_full.txt"), "w", encoding="utf-8") as f:
+                  f.write("\n".join(sym_lines) + "\n\n=== STRINGS ===\n" + "\n".join(clean_str) + "\n\n=== DISASM ===\n" + "\n\n".join(disasm_blocks))
+          else:
+              sections.append("## 1. `libtalabatnative.so` NOT FOUND")
+
+          # 2) Assets / raw / xml inventory + DEX URLs & clues
+          inv_lines = []
+          dex_files = []
+          for dp, _, fns in os.walk(apk_dir):
+              for fn in sorted(fns):
+                  full = os.path.join(dp, fn)
+                  rel = os.path.relpath(full, apk_dir).replace("\\", "/")
+                  if rel.startswith(("assets/", "res/raw/", "res/xml/")):
+                      inv_lines.append(f"{rel} ({os.path.getsize(full)} bytes)")
+                  if re.fullmatch(r"classes\d*\.dex", rel):
+                      dex_files.append((rel, full))
+
+          dex_urls = set()
+          dex_clues = set()
+          ignore_url = ("schemas.android.com", "www.w3.org", "xmlns.com", "apache.org", "jcp.org", "ietf.org", "oracle.com", "developer.android.com", "xmlpull.org")
+          url_re = re.compile(r'https?://[A-Za-z0-9._:/?=&%-]{4,}')
+          clue_re = re.compile(r'(?:talabatnative|talabat|license|keygen|endpoint|baseurl|base_url|apiurl|api_url|amazonaws|firebaseio|appspot|herokuapp|ngrok|flask|onrender|railway|workers\.dev|pages\.dev|decrypt|geturl|gethost|getapi|getserver)', re.IGNORECASE)
+
+          for rel, full in sorted(dex_files):
+              for line in run_cmd(["strings", "-n", "5", full]).splitlines():
+                  s = line.strip()
+                  for m in url_re.findall(s):
+                      if not any(ig in m.lower() for ig in ignore_url):
+                          dex_urls.add(f"[{rel}] {m[:160]}")
+                  if clue_re.search(s) and len(s) <= 180:
+                      if not s.startswith(("Landroidx/", "Landroid/", "Lkotlin/", "Lcom/google/android/")):
+                          dex_clues.add(f"[{rel}] {s}")
+
+          dex_urls_list = sorted(dex_urls)
+          dex_clues_list = sorted(dex_clues)
+
+          with open(os.path.join(out_dir, "dex_urls.txt"), "w", encoding="utf-8") as f:
+              f.write("\n".join(dex_urls_list) + "\n")
+          with open(os.path.join(out_dir, "dex_clues.txt"), "w", encoding="utf-8") as f:
+              f.write("\n".join(dex_clues_list) + "\n")
+
+          sections.append("\n\n".join([
+              f"## 2. APK Assets / Raw / XML (`{len(inv_lines)}` files)\n```text\n" + "\n".join(inv_lines[:100]) + "\n```",
+              f"## 3. DEX URLs (`{len(dex_urls_list)}` unique, showing up to 120)\n```text\n" + "\n".join(dex_urls_list[:120]) + "\n```",
+              f"## 4. DEX Clues (`{len(dex_clues_list)}` unique, showing up to 150)\n```text\n" + "\n".join(dex_clues_list[:150]) + "\n```",
+          ]))
+
+          # 3) Smali references to talabatnative & native methods
+          smali_hits = []
+          skip_pkgs = ("androidx/", "kotlin/", "kotlinx/", "com/google/", "okhttp3/", "retrofit2/", "okio/")
+          if os.path.isdir(smali_root):
+              for entry in sorted(os.listdir(smali_root)):
+                  if not entry.startswith("smali"):
+                      continue
+                  base = os.path.join(smali_root, entry)
+                  for dp, _, fns in os.walk(base):
+                      for fn in fns:
+                          if not fn.endswith(".smali"):
+                              continue
+                          full = os.path.join(dp, fn)
+                          rel = os.path.relpath(full, smali_root).replace("\\", "/")
+                          parts = rel.split("/", 1)
+                          pkg_rel = parts[1] if len(parts) > 1 else rel
+                          if pkg_rel.startswith(skip_pkgs):
+                              continue
+                          try:
+                              txt = open(full, "r", encoding="utf-8", errors="ignore").read()
+                          except Exception:
+                              continue
+                          if "talabatnative" in txt or re.search(r'^\.method\s+.*\bnative\b', txt, re.M):
+                              matched = []
+                              for i, line in enumerate(txt.splitlines(), 1):
+                                  if any(k in line for k in ("talabatnative", "loadLibrary", " native ", "const-string", "http", "https")):
+                                      matched.append(f"  L{i}: {line.strip()[:160]}")
+                              smali_hits.append(f"FILE: {rel}\n" + "\n".join(matched[:45]))
+
+          with open(os.path.join(out_dir, "smali_native_refs.txt"), "w", encoding="utf-8") as f:
+              f.write("\n\n".join(smali_hits) + "\n")
+
+          sections.append(
+              f"## 5. Smali Native / `talabatnative` Refs (`{len(smali_hits)}` files)\n```text\n"
+              + ("\n\n".join(smali_hits[:12]) if smali_hits else "(No matching smali files or apktool skipped)")
+              + "\n```"
+          )
+
+          # 4) Write full summary safely under GitHub limit (1 MiB)
+          summary_md = "\n\n---\n\n".join(sections)
+          if len(summary_md) > 120000:
+              summary_md = summary_md[:120000] + "\n\n*(truncated at 120KB — full files in artifact)*\n"
+
+          with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
+              f.write(summary_md)
 
           step_sum = os.environ.get("GITHUB_STEP_SUMMARY")
           if step_sum:
-              with open(step_sum, "a", encoding="utf-8") as f:
-                  f.write("### TalabatAssistant `.so` Inspection Summary\n\n```\n" + summary_text + "```\n\n")
-                  if preview_blocks:
-                      f.write("### Top Matches Preview\n\n" + "\n\n".join(preview_blocks[:10]) + "\n")
+              with open(step_sum, "a", encoding="utf-8", errors="replace") as f:
+                  f.write("# Deep Inspection Report — TalabatAssistant\n\n" + summary_md + "\n")
+
+          print("Report written successfully. Sections:", len(sections))
           PY
 
-      - name: Upload .so inspection report
+      - name: Upload deep inspection report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: talabat-so-inspection-report
-          path: work/so_report/
+          name: talabat-deep-inspection-report
+          path: work/deep_report/
