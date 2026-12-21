@@ -1,0 +1,148 @@
+name: Inspect TalabatAssistant Native .so Libraries
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter_pattern:
+        description: 'كلمة أو دومين للتركيز عليه في التقرير (اختياري)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  inspect-so:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate APK
+        id: locate
+        run: |
+          APK_PATH=$(find . -maxdepth 5 -name "TalabatAssistant-175-260804d.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "APK not found"
+            exit 1
+          fi
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "Found APK: $APK_PATH"
+
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils file python3 unzip
+
+      - name: Extract .so libraries
+        run: |
+          mkdir -p work/apk_extract work/so_report
+          unzip -q "${{ steps.locate.outputs.apk_path }}" "lib/*" -d work/apk_extract || true
+          find work/apk_extract/lib -type f -name "*.so" | sort > work/so_report/so_list.txt
+          cat work/so_report/so_list.txt
+
+      - name: Scan .so strings, symbols, and offsets
+        env:
+          FILTER_PATTERN: ${{ inputs.filter_pattern }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, base64
+
+          so_list_path = "work/so_report/so_list.txt"
+          if not os.path.exists(so_list_path):
+              print("No .so list generated.")
+              raise SystemExit(0)
+
+          with open(so_list_path, "r", encoding="utf-8") as f:
+              so_files = [line.strip() for line in f if line.strip()]
+
+          url_re = re.compile(rb'https?://[A-Za-z0-9._:/?=&%-]{3,}|[A-Za-z0-9.-]+\.(?:com|net|org|io|co|app|dev|xyz|online|store|api|aws|amazonaws\.com)(?:/[A-Za-z0-9._:/?=&%-]*)?', re.IGNORECASE)
+          ip_re = re.compile(rb'\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b')
+          kw_re = re.compile(rb'(?:talabat|license|keygen|flask|endpoint|base_url|api_url|auth|token|cert|ssl|pin|hmac|aes|xor|http)', re.IGNORECASE)
+
+          summary_lines = []
+          for so_path in so_files:
+              rel = os.path.relpath(so_path, "work/apk_extract")
+              safe_name = rel.replace("/", "__")
+              out_dir = os.path.join("work/so_report", safe_name)
+              os.makedirs(out_dir, exist_ok=True)
+
+              with open(so_path, "rb") as fb:
+                  data = fb.read()
+
+              # 1) File info & exported symbols
+              file_info = subprocess.getoutput(f"file '{so_path}'")
+              syms = subprocess.getoutput(f"nm -D -C '{so_path}' 2>/dev/null || readelf -Ws '{so_path}' 2>/dev/null | head -n 300")
+              with open(os.path.join(out_dir, "meta.txt"), "w", encoding="utf-8") as out:
+                  out.write(f"PATH: {rel}\nSIZE: {len(data)} bytes\nFILE: {file_info}\n\n=== DYNAMIC SYMBOLS (sample) ===\n")
+                  out.write("\n".join(syms.splitlines()[:250]))
+
+              # 2) ASCII strings with approximate file offset via strings -t x
+              ascii_out = subprocess.getoutput(f"strings -t x -n 5 '{so_path}'")
+              utf16_out = subprocess.getoutput(f"strings -t x -e l -n 5 '{so_path}'")
+
+              matches_url = []
+              matches_ip = []
+              matches_kw = []
+              matches_filter = []
+
+              for tag, blob in [("ASCII", ascii_out), ("UTF16LE", utf16_out)]:
+                  for line in blob.splitlines():
+                      parts = line.strip().split(" ", 1)
+                      if len(parts) != 2:
+                          continue
+                      offset, text = parts[0], parts[1]
+                      btext = text.encode("utf-8", errors="ignore")
+                      if url_re.search(btext) and not any(x in text for x in ["android.com", "w3.org", "schemas.", "gcc.gnu.org", "llvm.org"]):
+                          matches_url.append(f"[{tag} @ 0x{offset}] {text}")
+                      if ip_re.search(btext):
+                          matches_ip.append(f"[{tag} @ 0x{offset}] {text}")
+                      if kw_re.search(btext):
+                          matches_kw.append(f"[{tag} @ 0x{offset}] {text}")
+                      if FILTER_PATTERN and FILTER_PATTERN.lower() in text.lower():
+                          matches_filter.append(f"[{tag} @ 0x{offset}] {text}")
+
+              # 3) Simple single-byte XOR check for http/https/talabat
+              xor_hits = []
+              for key in range(1, 256):
+                  xored = bytes(b ^ key for b in data)
+                  for needle in (b"http://", b"https://", b"talabat", b"api/"):
+                      idx = xored.find(needle)
+                      if idx != -1:
+                          snippet = xored[max(0, idx-8):idx+64]
+                          clean = "".join(chr(c) if 32 <= c < 127 else "." for c in snippet)
+                          xor_hits.append(f"key=0x{key:02x} @ 0x{idx:x} ({needle.decode()}): {clean}")
+
+              # 4) Base64-like chunks check
+              b64_hits = []
+              for m in re.finditer(rb'[A-Za-z0-9+/]{16,}={0,2}', data):
+                  chunk = m.group(0)
+                  try:
+                      dec = base64.b64decode(chunk, validate=True)
+                      if any(k in dec.lower() for k in (b"http", b"talabat", b"aws", b"license", b"api")):
+                          b64_hits.append(f"@ 0x{m.start():x}: {dec[:80]!r}")
+                  except Exception:
+                      pass
+
+              with open(os.path.join(out_dir, "findings.txt"), "w", encoding="utf-8") as out:
+                  out.write(f"=== URLs/DOMAINS ({len(matches_url)}) ===\n" + "\n".join(matches_url[:200]) + "\n\n")
+                  out.write(f"=== IPs ({len(matches_ip)}) ===\n" + "\n".join(matches_ip[:200]) + "\n\n")
+                  out.write(f"=== KEYWORDS ({len(matches_kw)}) ===\n" + "\n".join(matches_kw[:200]) + "\n\n")
+                  out.write(f"=== XOR HITS ({len(xor_hits)}) ===\n" + "\n".join(xor_hits[:100]) + "\n\n")
+                  out.write(f"=== BASE64 HITS ({len(b64_hits)}) ===\n" + "\n".join(b64_hits[:100]) + "\n\n")
+                  if FILTER_PATTERN:
+                      out.write(f"=== FILTER '{FILTER_PATTERN}' ({len(matches_filter)}) ===\n" + "\n".join(matches_filter[:200]) + "\n")
+
+              summary_lines.append(
+                  f"{rel} | urls={len(matches_url)} ips={len(matches_ip)} kw={len(matches_kw)} xor={len(xor_hits)} b64={len(b64_hits)}"
+              )
+
+          with open("work/so_report/summary.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(summary_lines) + "\n")
+          print("\n".join(summary_lines))
+          PY
+
+      - name: Upload .so inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: talabat-so-inspection-report
+          path: work/so_report/
