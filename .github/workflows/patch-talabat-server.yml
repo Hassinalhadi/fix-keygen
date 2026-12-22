@@ -68,6 +68,7 @@ jobs:
 
           import android.content.Context;
           import android.content.SharedPreferences;
+          import android.os.Looper;
           import android.provider.Settings;
           import android.util.Base64;
           import org.json.JSONArray;
@@ -103,7 +104,7 @@ jobs:
                       req.put("p1", p1 != null ? Base64.encodeToString(p1, Base64.NO_WRAP) : "");
                       req.put("p2", p2 != null ? Base64.encodeToString(p2, Base64.NO_WRAP) : "");
 
-                      HttpResponse resp = postJson(SERVER_URL + "/pitoken", req, timeout);
+                      HttpResponse resp = postJsonSafe(SERVER_URL + "/pitoken", req, timeout);
                       if (resp.code == 200 && resp.body != null && !resp.body.isEmpty()) {
                           String trimmed = resp.body.trim();
                           if (trimmed.startsWith("{")) {
@@ -192,7 +193,7 @@ jobs:
                       req.put("device_id", devId);
                       req.put("package", pkg != null ? pkg : "");
 
-                      HttpResponse resp = postJson(SERVER_URL + "/api/verify", req, 15000);
+                      HttpResponse resp = postJsonSafe(SERVER_URL + "/api/verify", req, 15000);
                       if (resp.code == 200 && resp.body != null && !resp.body.isEmpty()) {
                           JSONObject obj = new JSONObject(resp.body.trim());
                           boolean valid = obj.optBoolean("unlocked", false)
@@ -224,6 +225,34 @@ jobs:
                   } catch (Throwable t) {
                       return 1;
                   }
+              }
+
+              private static HttpResponse postJsonSafe(final String urlStr, final JSONObject payload, final int timeoutMs) throws Exception {
+                  if (Looper.myLooper() != Looper.getMainLooper()) {
+                      return postJson(urlStr, payload, timeoutMs);
+                  }
+                  final HttpResponse[] holder = new HttpResponse[1];
+                  final Throwable[] err = new Throwable[1];
+                  Thread t = new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              holder[0] = postJson(urlStr, payload, timeoutMs);
+                          } catch (Throwable ex) {
+                              err[0] = ex;
+                          }
+                      }
+                  }, "talabat-net");
+                  t.start();
+                  t.join(timeoutMs + 2000L);
+                  if (err[0] != null) {
+                      if (err[0] instanceof Exception) throw (Exception) err[0];
+                      throw new RuntimeException(err[0]);
+                  }
+                  if (holder[0] == null) {
+                      return new HttpResponse(-1, "");
+                  }
+                  return holder[0];
               }
 
               private static HttpResponse postJson(String urlStr, JSONObject payload, int timeoutMs) throws Exception {
